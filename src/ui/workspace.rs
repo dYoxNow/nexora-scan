@@ -1087,6 +1087,9 @@ impl App {
             }
             let input = ui.add(
                 egui::TextEdit::singleline(&mut name)
+                    .min_size(vec2(0., theme::FIELD_H))
+                    .margin(egui::Margin::ZERO)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(ui.available_width())
                     .char_limit(80)
                     .hint_text("Nazwa folderu"),

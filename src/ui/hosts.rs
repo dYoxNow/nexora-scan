@@ -49,7 +49,15 @@ pub(super) struct Conditions {
     class: String,
     /// Segment (identyfikator i nazwa do etykiety filtra).
     pub(super) segment: Option<(Uuid, String)>,
+    /// Brakujące dane rejestru zasobów (D1): `Some(true)` – hosty z brakami.
+    register: Option<bool>,
+    /// Pola rejestru wymagane w szablonie projektu; ustawiane z projektu, nie zapisywane.
+    #[serde(skip)]
+    pub(super) required: Vec<String>,
 }
+
+/// Pola rejestru sprawdzane, gdy projekt nie ma szablonu albo szablon ich nie wymienia.
+pub(super) const DEFAULT_REQUIRED: [&str; 2] = ["owner", "criticality"];
 
 enum Subnet {
     Cidr(ipnet::IpNet),
@@ -96,6 +104,11 @@ impl Conditions {
             self.exclude.trim().is_empty() || !exclude.is_empty(),
             "Podaj numery portów do wykluczenia."
         );
+        let required: Vec<&str> = if self.required.is_empty() {
+            DEFAULT_REQUIRED.to_vec()
+        } else {
+            self.required.iter().map(String::as_str).collect()
+        };
         Ok(move |r: &Row| {
             let fields = [
                 &r.fields[5],
@@ -131,6 +144,9 @@ impl Conditions {
                 && self.listening.is_none_or(|b| b == !r.open.is_empty())
                 && (self.class.is_empty() || self.class == r.fields[4])
                 && self.segment.as_ref().is_none_or(|(id, _)| *id == r.segment)
+                && self
+                    .register
+                    .is_none_or(|b| b == !r.h.asset.missing(&required).is_empty())
         })
     }
 
@@ -230,6 +246,17 @@ impl Conditions {
         if let Some((_, name)) = &self.segment {
             list.push((19, format!("Segment: {name}")));
         }
+        if let Some(b) = self.register {
+            list.push((
+                20,
+                if b {
+                    "Brakujące dane rejestru"
+                } else {
+                    "Rejestr kompletny"
+                }
+                .into(),
+            ));
+        }
         list
     }
     fn remove(&mut self, i: usize) {
@@ -251,7 +278,8 @@ impl Conditions {
             16 => self.unknown = None,
             17 => self.listening = None,
             18 => self.class.clear(),
-            _ => self.segment = None,
+            19 => self.segment = None,
+            _ => self.register = None,
         }
     }
 }
@@ -275,6 +303,15 @@ impl Filters {
     /// Pokaż tylko hosty z danego segmentu (z widoku Strefy).
     pub fn only_segment(&mut self, id: Uuid, name: String) {
         self.active.segment = Some((id, name));
+    }
+    /// Pokaż hosty z brakami w rejestrze zasobów (z podsumowania przeglądu).
+    pub fn only_missing_register(&mut self) {
+        self.active.register = Some(true);
+    }
+    pub fn set_required(&mut self, fields: &[String]) {
+        if self.active.required != fields {
+            self.active.required = fields.to_vec();
+        }
     }
     pub fn clear(&mut self) {
         self.active = Conditions::default();
@@ -962,6 +999,13 @@ impl App {
     /// Widok „Sieć”: lista hostów połączona z podsieciami (L3) i połączeniami przełączników (L2).
     pub(super) fn network(&mut self, ui: &mut Ui) {
         let p = self.p;
+        let required = self
+            .project
+            .template
+            .as_ref()
+            .map(|t| t.required_asset_fields.clone())
+            .unwrap_or_default();
+        self.filters.set_required(&required);
         let width = ui.available_width();
 
         ui.horizontal(|ui| {
@@ -1153,6 +1197,14 @@ impl App {
                         for (field, label) in f.empty.iter_mut().zip(EMPTY_FIELDS) {
                             option(&p, ui, label, field, "Puste", "Wypełnione");
                         }
+                        option(
+                            &p,
+                            ui,
+                            "Rejestr zasobów",
+                            &mut f.register,
+                            "Braki",
+                            "Kompletny",
+                        );
                     });
                 };
                 if wide {
@@ -2165,6 +2217,22 @@ mod tests {
             a.table_state.order = order;
             a.table_state.sort(&mut a.rows);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn register_filter_follows_template_fields() -> Result<()> {
+        let mut app = App::default();
+        app.show_sample()?;
+        let all = app.rows.len();
+        app.filters.only_missing_register();
+        assert_eq!(app.visible().len(), all, "nikt nie ma właściciela");
+        let id = app.rows[0].h.id;
+        app.rows[0].h.asset.owner = "Utrzymanie ruchu".into();
+        app.rows[0].h.asset.criticality = crate::model::Criticality::High;
+        assert!(!app.visible().iter().any(|&i| app.rows[i].h.id == id));
+        app.filters.set_required(&["eol".to_owned()]);
+        assert_eq!(app.visible().len(), all, "brak daty końca wsparcia");
         Ok(())
     }
 

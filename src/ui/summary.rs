@@ -121,6 +121,21 @@ impl App {
             }
             ui.add_space(10.);
         }
+        let gaps = self.register_gaps();
+        if gaps > 0 {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    p.warn,
+                    format!("Hosty z brakami w rejestrze zasobów: {gaps}"),
+                );
+                if ui.add(ghost(&p, "Pokaż na liście")).clicked() {
+                    self.filters.only_missing_register();
+                    self.view = View::L3;
+                    self.jump(1);
+                }
+            });
+            ui.add_space(10.);
+        }
         theme::caption(&p, ui, "Wymaga uwagi");
         if s.top.is_empty() {
             ui.colored_label(p.muted, "Brak otwartych ustaleń.");
@@ -183,5 +198,21 @@ impl App {
             self.workspace.review_tab = super::audit::ReviewTab::Findings;
             self.audit.open = Some(key);
         }
+    }
+
+    /// Liczba hostów bieżącego przeglądu z brakami w polach rejestru wymaganych w szablonie.
+    /// Bez szablonu z wymaganiami podsumowanie nie upomina się o rejestr.
+    pub(super) fn register_gaps(&self) -> usize {
+        let fields: Vec<&str> = match &self.project.template {
+            Some(t) => t.required_asset_fields.iter().map(String::as_str).collect(),
+            None => return 0,
+        };
+        if fields.is_empty() {
+            return 0;
+        }
+        self.rows
+            .iter()
+            .filter(|r| !r.h.asset.missing(&fields).is_empty())
+            .count()
     }
 }

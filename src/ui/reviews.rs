@@ -337,6 +337,8 @@ impl App {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.operator)
                                     .min_size(vec2(0., theme::FIELD_H))
+                                    .margin(egui::Margin::ZERO)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(ui.available_width())
                                     .hint_text("Wykonawca raportu"),
                             );
