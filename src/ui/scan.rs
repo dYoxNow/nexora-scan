@@ -2598,7 +2598,7 @@ mod tests {
             at,
         })?;
         app.live = Some(Live {
-            handle: ScanHandle::recorded(events),
+            handle: ScanHandle::recorded_running(events),
             recorder: Recorder::new(Scan::new(at, ScanStatus::Interrupted)),
             started: Instant::now(),
             targets: 1,
@@ -2625,6 +2625,7 @@ mod tests {
         live.done = 5;
         live.phase2 = Instant::now().checked_sub(std::time::Duration::from_secs(300));
         assert_eq!(live.remaining_minutes(), Some(5));
+        live.handle.stop();
         Ok(())
     }
 
