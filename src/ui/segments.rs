@@ -222,6 +222,77 @@ impl App {
         visits::current_open(&self.project.visits).map(|i| &self.project.visits[i])
     }
 
+    /// Ostatni przerwany skan bieżącej wizyty, którego segment nie ma późniejszego pełnego skanu.
+    pub(super) fn resumable(&self) -> Option<Uuid> {
+        let v = self
+            .open_visit()
+            .or_else(|| self.project.visit_at(self.current))?;
+        let segment_of = |id: &Uuid| {
+            self.project
+                .scan_segments
+                .get(id)
+                .copied()
+                .unwrap_or(seg::MAIN)
+        };
+        let parts: Vec<&crate::classify::Review> = v
+            .scans
+            .iter()
+            .filter_map(|id| self.project.scans.iter().find(|r| r.scan.id == *id))
+            .collect();
+        parts
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.scan.status,
+                    crate::model::ScanStatus::Stopped | crate::model::ScanStatus::Interrupted
+                ) && !parts.iter().any(|o| {
+                    o.scan.status == crate::model::ScanStatus::Complete
+                        && o.scan.started > r.scan.started
+                        && segment_of(&o.scan.id) == segment_of(&r.scan.id)
+                })
+            })
+            .max_by_key(|r| r.scan.started)
+            .map(|r| r.scan.id)
+    }
+
+    /// Wznów (E4): ten sam segment i wizyta, cele to hosty bez zbadanych portów.
+    pub(super) fn resume_scan(&mut self) -> Result<()> {
+        let id = self
+            .resumable()
+            .context("Brak przerwanego skanu do wznowienia.")?;
+        let review = self
+            .project
+            .scans
+            .iter()
+            .find(|r| r.scan.id == id)
+            .context("Brak przerwanego skanu do wznowienia.")?;
+        let targets = visits::resume_targets(review);
+        ensure!(
+            !targets.is_empty(),
+            "Przerwany skan nie ma celów do wznowienia."
+        );
+        let segment = self
+            .project
+            .scan_segments
+            .get(&id)
+            .copied()
+            .unwrap_or(seg::MAIN);
+        self.segment.pick = Some(segment);
+        self.segment.resume = true;
+        self.span = false;
+        self.range = targets.join(", ");
+        self.wizard.active = false;
+        self.term
+            .push(super::scan::Tone::Info, format!("nexora-scan resume {id}"));
+        self.message = format!(
+            "Wznowienie: {} cel(ów) w segmencie {}. Naciśnij F5.",
+            targets.len(),
+            seg::name_of(&self.project.segments, segment)
+        );
+        self.jump(0);
+        Ok(())
+    }
+
     /// Po skanie: odśwież karty i zaproponuj segment dla nowego podłączenia.
     pub(super) fn next_segment(&mut self) -> Result<()> {
         self.load_cards()?;
@@ -354,7 +425,7 @@ impl App {
                     *m.entry(*s).or_default() += 1;
                     m
                 });
-        egui::Window::new(Text::new("Segmenty projektu").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Segmenty projektu")).font(bold(17.)))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)

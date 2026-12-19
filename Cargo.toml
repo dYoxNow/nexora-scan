@@ -4,7 +4,7 @@ resolver = "3"
 
 [package]
 name = "nexora-scan"
-version = "3.0.0"
+version = "3.4.0"
 edition = "2024"
 publish = false
 license = "Apache-2.0"
@@ -48,7 +48,7 @@ etherparse = "0.21"
 windows-sys = {version="0.61",features=[
   "Win32_Security_Cryptography","Win32_Foundation","Win32_Storage_FileSystem","Win32_UI_WindowsAndMessaging",
   "Win32_NetworkManagement_IpHelper","Win32_NetworkManagement_Ndis","Win32_Networking_WinSock",
-  "Win32_System_Com","Win32_System_IO","Win32_System_Time","Win32_UI_Shell"
+  "Win32_System_Com","Win32_System_IO","Win32_System_Time","Win32_System_Threading","Win32_Security","Win32_Globalization","Win32_UI_Shell"
 ]}
 
 [dev-dependencies]

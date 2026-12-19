@@ -2,6 +2,7 @@ mod audit;
 mod chrome;
 mod devices;
 mod hosts;
+mod intro;
 mod map;
 mod password;
 mod prefs;
@@ -15,6 +16,7 @@ mod summary;
 mod theme;
 mod wizard;
 mod workspace;
+mod zones;
 use crate::{
     baseline::Baseline,
     classify::Review,
@@ -153,6 +155,7 @@ struct App {
     segment: segments::SegmentState,
     audit: audit::AuditState,
     wizard: wizard::WizardState,
+    intro: intro::IntroState,
     profiles: profiles::ProfileState,
 }
 
@@ -221,6 +224,7 @@ impl Default for App {
             segment: Default::default(),
             audit: Default::default(),
             wizard: Default::default(),
+            intro: Default::default(),
             profiles: profiles::ProfileState::new(),
         }
     }
@@ -661,7 +665,7 @@ impl App {
         self.poll_separation(&ctx);
         if let Some(text) = self.audit.notice.take() {
             self.message = text;
-            if !ctx.input(|i| i.focused) {
+            if !self.audit.notify_off && !ctx.input(|i| i.focused) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                     egui::UserAttentionType::Informational,
                 ));
@@ -779,7 +783,7 @@ impl App {
         let p = self.p;
         let mut settings = self.settings;
         let mut mode = None;
-        egui::Window::new(Text::new("Ustawienia").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Ustawienia")).font(bold(17.)))
             .open(&mut settings)
             .collapsible(false)
             .resizable(false)
@@ -787,6 +791,21 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
             .show(ctx, |ui| {
                 self.root_picker(ui);
+                caption(&p, ui, "Język interfejsu");
+                let mut lang = crate::i18n::current();
+                if theme::segmented(
+                    &p,
+                    ui,
+                    &mut lang,
+                    &[
+                        (crate::i18n::Lang::Pl, "Polski"),
+                        (crate::i18n::Lang::En, "English"),
+                    ],
+                    220.,
+                ) {
+                    crate::i18n::set(lang);
+                }
+                ui.add_space(6.);
                 caption(&p, ui, "Wygląd");
                 let mut m = self.mode;
                 if theme::segmented(
@@ -803,10 +822,19 @@ impl App {
                     mode = Some(m);
                 }
                 ui.add_space(10.);
+                caption(&p, ui, "Powiadomienia");
+                let mut notify = !self.audit.notify_off;
+                theme::switch_row(&p, ui, &mut notify, "Powiadom o końcu skanu").on_hover_text(
+                    "Gdy okno jest w tle, przycisk na pasku zadań miga po zakończeniu skanu.",
+                );
+                self.audit.notify_off = !notify;
+                ui.add_space(10.);
                 caption(&p, ui, "Wykonawca raportów");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.operator)
                         .min_size(egui::vec2(0., theme::FIELD_H))
+                        .margin(egui::Margin::ZERO)
+                        .align(egui::Align2::LEFT_CENTER)
                         .desired_width(380.)
                         .hint_text("Imię i nazwisko lub firma"),
                 );
@@ -842,11 +870,12 @@ impl App {
         self.settings = settings;
         self.segments_window(ctx);
         self.consent_window(ctx);
+        self.intro_window(ctx);
         self.profile_dialog(ctx);
         if let Some(m) = mode {
             self.set_mode(ctx, m);
         }
-        egui::Window::new(Text::new("Pomoc").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Pomoc")).font(bold(17.)))
             .open(&mut self.help)
             .collapsible(false)
             .resizable(false)

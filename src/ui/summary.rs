@@ -36,7 +36,14 @@ impl App {
             .collect();
         let interrupted = parts
             .iter()
-            .filter(|s| matches!(s.scan.status, ScanStatus::Stopped | ScanStatus::Interrupted))
+            .filter(|s| {
+                matches!(s.scan.status, ScanStatus::Stopped | ScanStatus::Interrupted)
+                    && !parts.iter().any(|o| {
+                        o.scan.status == ScanStatus::Complete
+                            && o.scan.started > s.scan.started
+                            && segment_of(o.scan.id) == segment_of(s.scan.id)
+                    })
+            })
             .count();
         let decisions = &self.project.decisions;
         summary::build(&summary::Input {
@@ -114,6 +121,21 @@ impl App {
             }
             ui.add_space(10.);
         }
+        let gaps = self.register_gaps();
+        if gaps > 0 {
+            ui.horizontal(|ui| {
+                ui.colored_label(
+                    p.warn,
+                    format!("Hosty z brakami w rejestrze zasobów: {gaps}"),
+                );
+                if ui.add(ghost(&p, "Pokaż na liście")).clicked() {
+                    self.filters.only_missing_register();
+                    self.view = View::L3;
+                    self.jump(1);
+                }
+            });
+            ui.add_space(10.);
+        }
         theme::caption(&p, ui, "Wymaga uwagi");
         if s.top.is_empty() {
             ui.colored_label(p.muted, "Brak otwartych ustaleń.");
@@ -162,6 +184,9 @@ impl App {
             if ui.add(primary(&p, "Następny segment")).clicked() {
                 self.action(Self::next_segment);
             }
+            if self.resumable().is_some() && ui.add(ghost(&p, "Wznów")).clicked() {
+                self.action(Self::resume_scan);
+            }
             if ui
                 .add_enabled(self.can_export(), ghost(&p, "Raport przeglądu"))
                 .clicked()
@@ -173,5 +198,21 @@ impl App {
             self.workspace.review_tab = super::audit::ReviewTab::Findings;
             self.audit.open = Some(key);
         }
+    }
+
+    /// Liczba hostów bieżącego przeglądu z brakami w polach rejestru wymaganych w szablonie.
+    /// Bez szablonu z wymaganiami podsumowanie nie upomina się o rejestr.
+    pub(super) fn register_gaps(&self) -> usize {
+        let fields: Vec<&str> = match &self.project.template {
+            Some(t) => t.required_asset_fields.iter().map(String::as_str).collect(),
+            None => return 0,
+        };
+        if fields.is_empty() {
+            return 0;
+        }
+        self.rows
+            .iter()
+            .filter(|r| !r.h.asset.missing(&fields).is_empty())
+            .count()
     }
 }

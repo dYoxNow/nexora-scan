@@ -27,7 +27,12 @@ fn main() -> Result<()> {
             std::fs::create_dir_all(path)?;
         }
         if args[0] == "--verify-runtime" {
-            return runtime_check(path);
+            let result = runtime_check(path);
+            if let Err(e) = &result {
+                // Program okienkowy nie ma konsoli: przyczynę zapisujemy obok wyniku.
+                let _ = std::fs::write(path.join("error.txt"), format!("{e:#}"));
+            }
+            return result;
         }
         return nexora_scan::notices::Notices::read()?.write_to(path);
     }
@@ -99,9 +104,56 @@ fn runtime_check(path: &Path) -> Result<()> {
     }
     let count = DROPPED.load(Ordering::SeqCst);
     ensure!(count == 2 * N, "TLS or stack destructor failed");
-    let body = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"threads":N,"caught":N,"destructors":count,"sqlite":rusqlite::version()});
+    let access = access_check()?;
+    let body = serde_json::json!({"version":env!("CARGO_PKG_VERSION"),"threads":N,"caught":N,"destructors":count,"sqlite":rusqlite::version(),"access":access});
     write_new(
         &path.join("runtime.json"),
         serde_json::to_vec_pretty(&body)?,
     )
+}
+
+/// Raport dostępu do plików i uprawnień: token (tylko informacja), zapis i odczyt w
+/// %APPDATA% i w Dokumentach oraz brak zmian w folderze z programem.
+fn access_check() -> Result<serde_json::Value> {
+    use std::collections::BTreeSet;
+    let exe_dir = std::env::current_exe()?
+        .parent()
+        .map(Path::to_path_buf)
+        .context("Brak folderu programu.")?;
+    let listing = |dir: &Path| -> BTreeSet<std::ffi::OsString> {
+        std::fs::read_dir(dir)
+            .map(|d| d.flatten().map(|e| e.file_name()).collect())
+            .unwrap_or_default()
+    };
+    let before = listing(&exe_dir);
+    let roundtrip = |dir: Option<PathBuf>| -> bool {
+        let Some(dir) = dir else {
+            return false;
+        };
+        let name = format!("nexora-probe-{}.tmp", uuid::Uuid::new_v4().simple());
+        let file = dir.join(&name);
+        let ok = std::fs::create_dir_all(&dir).is_ok()
+            && std::fs::write(&file, b"probe").is_ok()
+            && std::fs::read(&file).is_ok_and(|b| b == b"probe");
+        let _ = std::fs::remove_file(&file);
+        ok
+    };
+    let appdata = std::env::var_os("APPDATA")
+        .filter(|v| !v.is_empty())
+        .map(|v| PathBuf::from(v).join("nexora-scan"));
+    let report = serde_json::json!({
+        "elevated": system::is_elevated(),
+        "appdata_roundtrip": roundtrip(appdata),
+        "documents_roundtrip": roundtrip(system::documents_dir()),
+        "exe_dir_untouched": listing(&exe_dir) == before,
+    });
+    ensure!(
+        report["appdata_roundtrip"] == true && report["documents_roundtrip"] == true,
+        "Zapis w %APPDATA% albo w Dokumentach nie działa: {report}"
+    );
+    ensure!(
+        report["exe_dir_untouched"] == true,
+        "Program zmienił folder z plikiem exe."
+    );
+    Ok(report)
 }

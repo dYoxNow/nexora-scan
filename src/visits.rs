@@ -289,6 +289,31 @@ pub fn merged(visit: &Visit, scans: &[&Review], segment_of: impl Fn(Uuid) -> Uui
     }
 }
 
+/// Cele wznowienia przerwanego skanu (E4): hosty, które odpowiedziały, ale nie mają jeszcze
+/// zbadanych portów. Gdy skan przerwano w trakcie wykrywania (brak jakichkolwiek usług),
+/// wznowienie obejmuje pierwotne zakresy.
+pub fn resume_targets(review: &Review) -> Vec<String> {
+    use crate::model::ObservationKey;
+    if review.scan.services.is_empty() {
+        return review.scan.ranges.clone();
+    }
+    let probed: BTreeSet<Uuid> = review.scan.services.iter().map(|s| s.host_id).collect();
+    let mut out: Vec<String> = review
+        .scan
+        .observations
+        .iter()
+        .filter(|o| o.key == ObservationKey::Ip && !probed.contains(&o.host_id))
+        .filter_map(|o| o.value.parse::<std::net::IpAddr>().ok())
+        .map(|ip| match ip {
+            std::net::IpAddr::V4(v4) => format!("{v4}/32"),
+            std::net::IpAddr::V6(v6) => format!("{v6}/128"),
+        })
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// Segmenty planowane, a niezbadane (bez zakończonego skanu) w wizycie.
 pub fn unchecked_segments(
     visit: &Visit,
@@ -347,6 +372,45 @@ mod tests {
         }
         segments::tag(&mut s, segment);
         s
+    }
+
+    #[test]
+    fn resume_targets_only_hosts_without_probed_ports() {
+        let seg = Uuid::new_v4();
+        let mut s = scan(
+            &["192.168.1.10", "192.168.1.11"],
+            &["00:11:22:00:00:01", "00:11:22:00:00:02"],
+            seg,
+            "192.168.1.0/24",
+            10,
+        );
+        s.status = ScanStatus::Interrupted;
+        // Przerwanie w trakcie wykrywania: wznowienie całego zakresu.
+        let r = Review {
+            scan: s.clone(),
+            hosts: vec![],
+        };
+        assert_eq!(resume_targets(&r), vec!["192.168.1.0/24".to_owned()]);
+        let first = s
+            .observations
+            .iter()
+            .find(|o| o.value == "192.168.1.10")
+            .map(|o| o.host_id)
+            .unwrap();
+        s.services.push(Service {
+            host_id: first,
+            proto: "tcp".into(),
+            port: 80,
+            state: PortState::Open,
+            name: String::new(),
+            banner: String::new(),
+            at: 11,
+        });
+        let r = Review {
+            scan: s,
+            hosts: vec![],
+        };
+        assert_eq!(resume_targets(&r), vec!["192.168.1.11/32".to_owned()]);
     }
 
     #[test]
