@@ -1,8 +1,8 @@
-# Nexora Scan 3.0.0
+# Nexora Scan 3.4.0
 
 Nexora Scan to przenośna aplikacja dla Windows x64 do inwentaryzacji sieci w obiektach przemysłowych i biurowych. Skanuje wybraną sieć z bezpiecznymi limitami, rozpoznaje urządzenia i usługi po ich odpowiedziach, rysuje mapę podsieci i połączeń między przełącznikami i porównuje kolejne przeglądy ze sobą. Wyniki zapisuje w jednym pliku projektu `.nexora` i eksportuje do PDF, CSV oraz JSON.
 
-## Nowe w gałęzi 3.1 (numer wersji zmieni się po odnowieniu manifestu licencji)
+## Nowe w 3.1
 
 - **Segmenty i wizyty.** Każdy skan należy do segmentu sieci (LAN, VLAN, routowany, VPN albo offline). Kilka skanów w różnych segmentach składa się w jeden przegląd. Ta sama adresacja w dwóch odseparowanych sieciach nie tworzy konfliktów, a segment, którego nie zbadano, jest oznaczony jako „Nie sprawdzono”. Projekty 3.0 otwierają się w segmencie „Sieć główna”.
 - **Profile.** OT i IT są stałe. Własny profil możesz zapisać pod inną nazwą, zmienić nazwę, zduplikować, wyeksportować i zaimportować. Profil nie zawiera community ani haseł SNMP.
@@ -12,7 +12,7 @@ Nexora Scan to przenośna aplikacja dla Windows x64 do inwentaryzacji sieci w ob
 - **IPv6 i DHCP.** Sąsiedzi IPv6 karty LAN są znajdowani przez mDNS i LLMNR. Serwer DHCP karty jest odczytywany z konfiguracji systemu bez wysyłania pakietów DHCP.
 - **Podpowiedź systemu.** Karta hosta proponuje system lub rodzaj urządzenia i czeka na **Przyjmij**.
 
-## Nowe w gałęzi 3.2
+## Nowe w 3.2
 
 - **Ustalenia.** Przeglądy → **Ustalenia** zbiera problemy z katalogu reguł (Telnet, TLS, certyfikaty, SNMP, usługi zdalnego dostępu, usługi OT osiągalne z IT i inne) z dowodem, zaleceniem i literami art. 21 ust. 2 dyrektywy NIS2. Ryzyko możesz zaakceptować albo oznaczyć jako fałszywy alarm z uzasadnieniem. Program podaje dowody i niczego nie potwierdza.
 - **Plan działań.** Ustalenie jednym kliknięciem trafia do planu z odpowiedzialnym i terminem. Po kolejnym przeglądzie zamknięte działanie z powracającym ustaleniem wraca jako otwarte, a działanie, którego ustalenia już nie ma, dostaje znacznik „można zamknąć”.
@@ -22,7 +22,7 @@ Nexora Scan to przenośna aplikacja dla Windows x64 do inwentaryzacji sieci w ob
 - **Podatności offline.** Baza w `assets/vulns.tsv` jest wbudowana, a program nie łączy się z Internetem po aktualizacje. Obecna zawartość to wpisy testowe do czasu zbudowania bazy skryptem `scripts/build-vulns.ps1`.
 - **Zgoda i raport.** Przed pierwszym skanem wizyty program prosi o potwierdzenie zgody właściciela sieci i numer zlecenia. **Raport przeglądu** (ZIP z PDF, CSV i JSON) ma obok plik `.sha256`, a suma jest zapisana w projekcie.
 
-## Nowe w gałęzi 3.3 i 3.4
+## Nowe w 3.3 i 3.4
 
 - **Szablony i kreator.** Przy nowym projekcie kreator „3 kroki” pyta, co badasz (Zakład przemysłowy, Farma PV, Farma wiatrowa, Energetyka i podstacja, Biuro, Serwerownia i DC, Sieć domowa albo Bez szablonu), gdzie jesteś podłączony i pokazuje podsumowanie z szacowanym czasem. Szablon ustawia profil, segmenty wizyty, zmiany ważności reguł i wymagane pola rejestru zasobów. Pełne opcje są pod przyciskiem **Opcje zaawansowane**.
 - **Podsumowanie.** Po skanie otwiera się karta **Podsumowanie** z liczbami, listą rzeczy wymagających uwagi i tym, czego nie zbadano. Gdy okno nie ma fokusu, ikona na pasku zadań miga (do wyłączenia w **Ustawienia → Powiadomienia**), a komunikat o końcu skanu jest w dolnym pasku.
