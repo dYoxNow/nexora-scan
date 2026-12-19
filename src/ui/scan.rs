@@ -1591,6 +1591,17 @@ impl App {
                     {
                         self.action(Self::next_segment);
                     }
+                    if self.live.is_none()
+                        && self.resumable().is_some()
+                        && ui
+                            .add(ghost(&p, "Wznów"))
+                            .on_hover_text(
+                                "Dokończ przerwany skan w tym samym segmencie i przeglądzie",
+                            )
+                            .clicked()
+                    {
+                        self.action(Self::resume_scan);
+                    }
                 }
                 ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                     if self.scan_button(ui).clicked() {

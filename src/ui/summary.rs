@@ -36,7 +36,14 @@ impl App {
             .collect();
         let interrupted = parts
             .iter()
-            .filter(|s| matches!(s.scan.status, ScanStatus::Stopped | ScanStatus::Interrupted))
+            .filter(|s| {
+                matches!(s.scan.status, ScanStatus::Stopped | ScanStatus::Interrupted)
+                    && !parts.iter().any(|o| {
+                        o.scan.status == ScanStatus::Complete
+                            && o.scan.started > s.scan.started
+                            && segment_of(o.scan.id) == segment_of(s.scan.id)
+                    })
+            })
             .count();
         let decisions = &self.project.decisions;
         summary::build(&summary::Input {
@@ -161,6 +168,9 @@ impl App {
         ui.horizontal(|ui| {
             if ui.add(primary(&p, "Następny segment")).clicked() {
                 self.action(Self::next_segment);
+            }
+            if self.resumable().is_some() && ui.add(ghost(&p, "Wznów")).clicked() {
+                self.action(Self::resume_scan);
             }
             if ui
                 .add_enabled(self.can_export(), ghost(&p, "Raport przeglądu"))

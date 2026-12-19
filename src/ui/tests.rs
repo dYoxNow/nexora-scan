@@ -1214,3 +1214,22 @@ fn intro_is_shown_until_closed_once_and_can_be_reopened() {
     again.intro.show();
     assert!(again.intro.open && again.intro.page == 0);
 }
+
+#[test]
+fn interrupted_scan_resumes_in_the_same_visit_and_then_counts_as_done() -> Result<()> {
+    let mut app = App::default();
+    let mut first = host_scan("192.168.1.10", "00:11:22:00:00:01", 100);
+    first.status = crate::model::ScanStatus::Interrupted;
+    app.finish_review(first);
+    assert!(app.resumable().is_some());
+    assert_eq!(app.build_summary().interrupted, 1);
+    app.resume_scan()?;
+    assert!(app.segment.resume);
+    assert_eq!(app.range, "192.168.1.0/24");
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 200));
+    assert_eq!(app.project.visits.len(), 1);
+    assert_eq!(app.project.visits[0].scans.len(), 2);
+    assert!(app.resumable().is_none());
+    assert_eq!(app.build_summary().interrupted, 0);
+    Ok(())
+}
