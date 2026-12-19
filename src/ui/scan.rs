@@ -38,6 +38,8 @@ pub(super) struct Live {
     sample: (Instant, u64),
     /// Faza wykrywania zakończona (hosty widoczne przed końcem skanu).
     pub discovered: bool,
+    /// Początek fazy 2 (porty i usługi), do szacowania pozostałego czasu.
+    pub phase2: Option<Instant>,
 }
 
 impl Live {
@@ -58,6 +60,24 @@ impl Live {
             Phase::Services => (0.92, 0.99),
         };
         self.progress = self.progress.max(from + (to - from) * f);
+    }
+
+    /// Pozostały czas fazy 2 w minutach, z rzeczywistego tempa (E3).
+    pub fn remaining_minutes(&self) -> Option<u64> {
+        let since = self.phase2?.elapsed().as_secs_f32();
+        if self.phase != Phase::Ports || self.done == 0 || self.total <= self.done {
+            return None;
+        }
+        let per = since / self.done as f32;
+        Some(((per * (self.total - self.done) as f32) / 60.).ceil() as u64)
+    }
+
+    /// Linia stanu fazy 2: „Faza 2: porty i usługi · ~N min”.
+    pub fn phase2_line(&self) -> String {
+        match self.remaining_minutes() {
+            Some(m) => format!("Faza 2: porty i usługi · ~{} min", m.max(1)),
+            None => "Faza 2: porty i usługi · szacuję czas…".into(),
+        }
     }
 
     pub fn phase_label(&self) -> &'static str {
@@ -1121,6 +1141,7 @@ impl App {
             ports: vec![],
             sample: (Instant::now(), 0),
             discovered: false,
+            phase2: None,
         });
         self.last = None;
         self.message.clear();
@@ -1320,6 +1341,7 @@ impl App {
                         ),
                     );
                     live.discovered = true;
+                    live.phase2 = Some(Instant::now());
                 }
                 ScanEvent::EgressCheck(check) => term.push(Tone::Info, format!("egress {check}")),
                 ScanEvent::Egress { report, .. } => {
@@ -1527,6 +1549,10 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(10., 5.);
+                if self.live.as_ref().is_some_and(|l| l.discovered) {
+                    self.discovered_hosts(ui);
+                    ui.add_space(6.);
+                }
                 if self.wizard_visible() {
                     self.wizard_card(ui);
                 } else {
@@ -1581,6 +1607,51 @@ impl App {
                     );
                 });
             });
+        });
+    }
+
+    /// Hosty znalezione w fazie 1, widoczne przed końcem skanu (E3).
+    fn discovered_hosts(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let Some(live) = &self.live else {
+            return;
+        };
+        theme::card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(Text::new(format!("Wykryte hosty: {}", live.found.len())).font(bold(14.)));
+                ui.label(Text::new(live.phase2_line()).size(12.5).color(p.muted));
+            });
+            ui.add_space(4.);
+            egui::ScrollArea::vertical()
+                .id_salt("discovered")
+                .max_height(180.)
+                .show(ui, |ui| {
+                    egui::Grid::new("discovered-grid")
+                        .num_columns(3)
+                        .spacing([16., 4.])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for f in &live.found {
+                                ui.label(Text::new(f.ip.to_string()).monospace());
+                                ui.label(
+                                    Text::new(
+                                        f.mac.map(crate::scan::oui::format_mac).unwrap_or_default(),
+                                    )
+                                    .monospace()
+                                    .color(p.muted),
+                                );
+                                let ports: Vec<String> =
+                                    f.open.iter().map(|(n, _)| n.to_string()).collect();
+                                ui.label(if ports.is_empty() {
+                                    "w trakcie".to_owned()
+                                } else {
+                                    ports.join(", ")
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
         });
     }
 
@@ -2452,6 +2523,7 @@ mod tests {
             ports: vec![],
             sample: (Instant::now(), 0),
             discovered: false,
+            phase2: None,
         });
         app.poll_scan(&egui::Context::default());
         assert!(app.egress);
@@ -2472,6 +2544,62 @@ mod tests {
                 "{cmd}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hosts_are_visible_after_discovery_before_the_scan_ends() -> Result<()> {
+        let mut app = App::default();
+        let (send, events) = crossbeam_channel::unbounded();
+        let at = 1_000;
+        send.send(ScanEvent::HostUp {
+            ip: "192.0.2.10".parse()?,
+            mac: Some([0, 0x1b, 0x1b, 0, 0, 1]),
+            via: Source::Arp,
+            ttl: None,
+            gateway: None,
+            rtt_ms: None,
+            attempts: None,
+            late: false,
+            at,
+        })?;
+        send.send(ScanEvent::DiscoveryDone {
+            hosts: 1,
+            direct: 1,
+            retried: 0,
+            tcp: 0,
+            silent: 0,
+            seconds: 1,
+            at,
+        })?;
+        app.live = Some(Live {
+            handle: ScanHandle::recorded(events),
+            recorder: Recorder::new(Scan::new(at, ScanStatus::Interrupted)),
+            started: Instant::now(),
+            targets: 1,
+            phase: Phase::Discovery,
+            done: 0,
+            total: 0,
+            found: vec![],
+            notes: vec![],
+            rate: 0.,
+            progress: 0.,
+            ot_tcp: vec![],
+            ports: vec![],
+            sample: (Instant::now(), 0),
+            discovered: false,
+            phase2: None,
+        });
+        app.poll_scan(&egui::Context::default());
+        let live = app.live.as_mut().context("skan nadal trwa")?;
+        assert!(live.discovered && live.phase2.is_some());
+        assert_eq!(live.found.len(), 1);
+        assert!(live.phase2_line().starts_with("Faza 2: porty i usługi"));
+        live.phase = Phase::Ports;
+        live.total = 10;
+        live.done = 5;
+        live.phase2 = Instant::now().checked_sub(std::time::Duration::from_secs(300));
+        assert_eq!(live.remaining_minutes(), Some(5));
         Ok(())
     }
 
