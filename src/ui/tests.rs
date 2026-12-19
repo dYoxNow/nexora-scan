@@ -727,6 +727,7 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             (Some(1), 4),
             (Some(1), 2),
             (Some(0), 3),
+            (Some(0), 5),
             (None, 0),
         ] {
             a.table_state.collapse();
@@ -770,6 +771,41 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             assert!(a.table_state.rendered > 0);
         }
     }
+}
+
+#[test]
+fn host_card_lists_findings_of_that_host() {
+    let ctx = egui::Context::default();
+    let mut a = App::default();
+    a.show_sample().unwrap();
+    a.jump(1);
+    let findings = a.findings_of(a.current);
+    let Some(f) = findings.first() else {
+        panic!("przykładowy projekt powinien mieć ustalenia");
+    };
+    let title = f.title.clone();
+    a.table_state.focus(f.host);
+    a.table_state.tab = 5;
+    let size = vec2(1366., 768.);
+    frame(&mut a, &ctx, size);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ui| a.shell(ui),
+    );
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == &title), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Otwórz w audycie"));
 }
 
 #[test]

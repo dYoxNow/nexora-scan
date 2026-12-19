@@ -284,7 +284,7 @@ impl App {
                 );
                 if ui
                     .add_enabled(saved, theme::primary(&p, "ZIP + SHA-256"))
-                    .on_hover_text("Ustalenia, plan działań i rejestr zasobów. Raport zawiera dowody, nie stwierdza zgodności.")
+                    .on_hover_text("Raport PDF oraz ustalenia, plan działań, segmenty, separacja i rejestr zasobów w CSV i JSON. Raport dokumentuje stan, nie stwierdza zgodności.")
                     .clicked()
                 {
                     self.action(Self::make_review_report);

@@ -833,6 +833,8 @@ struct CardActions {
     full: Option<IpAddr>,
 
     map: Option<Uuid>,
+    /// Klucz ustalenia do otwarcia w audycie przeglądu (C1).
+    audit: Option<String>,
 }
 
 fn port_groups<'a>(
@@ -1536,13 +1538,21 @@ impl App {
         {
             let mut host = self.host_edits.get(&id).unwrap_or(&row.h).clone();
             let wires = self.map_wires();
+            let findings: Vec<crate::findings::Finding> = if actions.tab == 5 {
+                self.findings_of(self.current)
+                    .into_iter()
+                    .filter(|f| f.host == id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let mut details = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("host-card", id))
                     .max_rect(card),
             );
             details.shrink_clip_rect(card);
-            if self.detail(&mut details, &mut host, &mut actions, &wires) {
+            if self.detail(&mut details, &mut host, &mut actions, &wires, &findings) {
                 changed = Some(host);
             }
         } else {
@@ -1561,10 +1571,22 @@ impl App {
             self.apply_host(&h);
         }
         let CardActions {
-            save, full, map, ..
+            save,
+            full,
+            map,
+            audit,
+            ..
         } = actions;
         if let Some(id) = map {
             self.show_on_map(id);
+        }
+        if let Some(key) = audit {
+            self.jump(2);
+            self.workspace.reports = false;
+            self.workspace.review_tab = super::audit::ReviewTab::Findings;
+            self.audit.only = None;
+            self.audit.resolved = true;
+            self.audit.open = Some(key);
         }
         if save {
             self.action(Self::save_host_edits);
@@ -1585,6 +1607,7 @@ impl App {
         h: &mut Host,
         actions: &mut CardActions,
         wires: &[super::map::Wire],
+        findings: &[crate::findings::Finding],
     ) -> bool {
         let p = self.p;
         let id = h.id;
@@ -1699,6 +1722,7 @@ impl App {
                 (4, "Więcej"),
                 (1, "Porty"),
                 (2, "Łącza"),
+                (5, "Ustalenia"),
                 (3, "Historia"),
             ],
             width,
@@ -1890,6 +1914,41 @@ impl App {
                                 .color(p.muted),
                             );
                         });
+                    }
+                }
+                5 => {
+                    if findings.is_empty() {
+                        ui.label(
+                            Text::new("Brak ustaleń dla tego hosta w bieżącym przeglądzie.")
+                                .size(13.)
+                                .color(p.muted),
+                        );
+                    }
+                    for f in findings {
+                        let key = f.key();
+                        let decision = self.project.decisions.get(&key);
+                        ui.horizontal_wrapped(|ui| {
+                            theme::pill(
+                                ui,
+                                f.severity.label(),
+                                p.bg,
+                                super::audit::color(&p, f.severity),
+                            );
+                            ui.label(Text::new(&f.title).font(bold(13.)));
+                            if let Some((proto, n)) = &f.port {
+                                ui.label(
+                                    Text::new(format!("{n}/{proto}")).size(12.).color(p.muted),
+                                );
+                            }
+                            if decision.is_some() {
+                                theme::pill(ui, "rozstrzygnięte", p.text, p.raised);
+                            }
+                        });
+                        ui.label(Text::new(&f.evidence).size(12.).color(p.muted));
+                        if ui.add(ghost(&p, "Otwórz w audycie")).clicked() {
+                            actions.audit = Some(key);
+                        }
+                        ui.separator();
                     }
                 }
                 _ => {
