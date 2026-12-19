@@ -45,6 +45,8 @@ pub(super) struct AuditState {
     matrix: Option<(Uuid, Matrix)>,
     pub cell: Option<(Uuid, Uuid)>,
     separation: Option<std::sync::mpsc::Receiver<Vec<Cell>>>,
+    /// Plan działań ułożony wg terminu zamiast kolejności dodania (D2).
+    pub by_due: bool,
 }
 
 pub(super) fn color(p: &Palette, s: Severity) -> egui::Color32 {
@@ -624,10 +626,26 @@ impl App {
             );
             return;
         }
+        ui.horizontal(|ui| {
+            theme::segmented(
+                &p,
+                ui,
+                &mut self.audit.by_due,
+                &[(false, "Kolejność dodania"), (true, "Wg terminu")],
+                300.,
+            );
+        });
+        ui.add_space(6.);
+        let order = if self.audit.by_due {
+            self.project.actions.order_by_due(now)
+        } else {
+            (0..self.project.actions.items.len()).collect()
+        };
         let mut changed = false;
         let mut closed: Vec<(Uuid, Status)> = Vec::new();
         let mut remove = None;
-        for a in &mut self.project.actions.items {
+        for k in order {
+            let a = &mut self.project.actions.items[k];
             let overdue = Actions::is_overdue(a, now);
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
