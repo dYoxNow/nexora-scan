@@ -149,7 +149,7 @@ fn access_check() -> Result<serde_json::Value> {
     });
     ensure!(
         report["appdata_roundtrip"] == true && report["documents_roundtrip"] == true,
-        "Zapis w %APPDATA% albo w Dokumentach nie działa."
+        "Zapis w %APPDATA% albo w Dokumentach nie działa: {report}"
     );
     ensure!(
         report["exe_dir_untouched"] == true,
