@@ -176,6 +176,8 @@ impl App {
     pub(super) fn make_review_report(&mut self) -> Result<()> {
         use crate::reports::review;
         let findings = self.findings_of(self.current);
+        let separation = self.matrix_of(self.current);
+        let bridges = self.bridges_of(self.current);
         let r = self
             .project
             .reviews
@@ -191,6 +193,9 @@ impl App {
             decisions: &self.project.decisions,
             actions: &self.project.actions,
             names: &names,
+            segments: &self.project.segments,
+            separation: &separation,
+            bridges: &bridges,
             now: crate::domain::now(),
         };
         let data = review::bundle(&input)?;
