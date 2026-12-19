@@ -89,6 +89,24 @@ impl App {
         list
     }
 
+    /// Kolumny listy hostów zależne od projektu: nazwa segmentu i liczba otwartych ustaleń.
+    pub(super) fn fill_audit_columns(&mut self) {
+        let findings = self.findings_of(self.current);
+        let mut counts: BTreeMap<Uuid, usize> = BTreeMap::new();
+        for f in &findings {
+            if !self.project.decisions.contains_key(&f.key()) {
+                *counts.entry(f.host).or_default() += 1;
+            }
+        }
+        for row in &mut self.rows {
+            row.fields[16] = crate::segments::name_of(&self.project.segments, row.segment);
+            row.fields[17] = counts
+                .get(&row.h.id)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+        }
+    }
+
     /// Hosty łączące segmenty w wizycie przeglądu `index` (C3).
     pub(super) fn bridges_of(&self, index: usize) -> BTreeMap<Uuid, Vec<Uuid>> {
         let parts: Vec<(&crate::classify::Review, Uuid)> = self
@@ -139,6 +157,7 @@ impl App {
             )?;
         }
         self.project.decisions.insert(key.to_owned(), d);
+        self.fill_audit_columns();
         self.audit.deciding = None;
         self.audit.note.clear();
         Ok(())
@@ -149,6 +168,7 @@ impl App {
             db.delete_meta(&findings::decision_meta_key(key))?;
         }
         self.project.decisions.remove(key);
+        self.fill_audit_columns();
         Ok(())
     }
 

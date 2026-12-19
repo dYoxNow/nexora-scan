@@ -219,6 +219,7 @@ impl App {
             0 => Some("Opcje skanu"),
             _ if self.project.reviews.is_empty() => None,
             1 if self.view == View::L3 => Some("Karta hosta"),
+            1 if self.view == View::Zones => None,
             1 => Some("Hosty na mapie"),
             2 => Some("Historia przeglądów"),
             _ => None,

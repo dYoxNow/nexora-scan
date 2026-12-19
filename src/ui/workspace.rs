@@ -768,6 +768,35 @@ impl App {
                 self.jump(1);
                 self.view = View::L2;
             }
+            if item(ui, "Strefy", "", data) {
+                self.jump(1);
+                self.view = View::Zones;
+            }
+            ui.menu_button("Kolumny listy hostów", |ui| {
+                for slot in 0..self.table_state.columns.len() {
+                    ui.menu_button(
+                        format!("Kolumna {}: {}", slot + 1, self.table_state.column(slot).0),
+                        |ui| {
+                            for (c, (name, _, _)) in super::hosts::CATALOG.iter().enumerate() {
+                                if ui
+                                    .selectable_label(self.table_state.columns[slot] == c, *name)
+                                    .clicked()
+                                {
+                                    self.table_state.set_column(slot, c);
+                                    self.table_state.sort(&mut self.rows);
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                }
+                ui.separator();
+                if ui.button("Przywróć domyślne").clicked() {
+                    self.table_state.reset_columns();
+                    self.table_state.sort(&mut self.rows);
+                    ui.close();
+                }
+            });
             ui.separator();
             if item(
                 ui,

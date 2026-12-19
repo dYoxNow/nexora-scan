@@ -380,7 +380,10 @@ pub(super) struct Row {
     pub segment: Uuid,
     pub h: Host,
     pub address: Option<IpAddr>,
-    pub fields: [String; 10],
+    /// 0 stan, 1 IP, 2 MAC, 3 producent, 4 rodzaj, 5 nazwa, 6 usługi, 7 model, 8 widziany,
+    /// 9 firmware, 10 system, 11 VLAN, 12 czas odpowiedzi, 13 krytyczność, 14 właściciel,
+    /// 15 koniec wsparcia, 16 segment, 17 liczba ustaleń (16 i 17 uzupełnia `App::refresh`).
+    pub fields: [String; FIELDS],
     pub search: String,
     export: Vec<String>,
     pub change: usize,
@@ -455,6 +458,21 @@ pub(super) fn rows(r: &Review, d: &Changes) -> Vec<Row> {
             shown(h, e, Model),
             last,
             shown(h, e, Firmware),
+            shown(h, e, Os),
+            values(e, ObservationKey::Vlan),
+            e.values(ObservationKey::Rtt)
+                .next()
+                .map(|v| format!("{v} ms"))
+                .unwrap_or_default(),
+            if h.asset.criticality == crate::model::Criticality::None {
+                String::new()
+            } else {
+                h.asset.criticality.label().to_owned()
+            },
+            h.asset.owner.clone(),
+            h.asset.eol.clone(),
+            String::new(),
+            String::new(),
         ];
         let source = if h.label.is_empty() {
             e.observations
@@ -577,13 +595,28 @@ pub(super) fn source_label(s: crate::model::Source) -> &'static str {
     }
 }
 
-const COLUMNS: [(&str, usize, f32); 5] = [
+pub(super) const FIELDS: usize = 18;
+
+/// Kolumny do wyboru: tytuł, pole wiersza, domyślna szerokość. Pierwsze pięć to układ domyślny.
+pub(super) const CATALOG: [(&str, usize, f32); 15] = [
     ("IP", 1, 150.),
     ("MAC", 2, 150.),
     ("Nazwa", 5, 150.),
     ("Producent", 3, 130.),
     ("Model", 7, 130.),
+    ("Segment", 16, 130.),
+    ("VLAN", 11, 90.),
+    ("System", 10, 130.),
+    ("Czas odp.", 12, 90.),
+    ("Ustalenia", 17, 90.),
+    ("Krytyczność", 13, 110.),
+    ("Właściciel", 14, 130.),
+    ("Koniec wsparcia", 15, 120.),
+    ("Widziany", 8, 100.),
+    ("Rodzaj", 4, 120.),
 ];
+
+const DEFAULT_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
 
 /// Najmniejsza szerokość kolumny listy hostów.
 pub(super) const MIN_COLUMN: f32 = 72.;
@@ -624,6 +657,8 @@ pub(super) fn fit_columns(widths: [f32; 5], avail: f32) -> [f32; 5] {
 
 pub(super) struct TableState {
     pub widths: [f32; 5],
+    /// Wybrane kolumny (indeksy w `CATALOG`), zapisywane w ustawieniach jako `columns3`.
+    pub columns: [usize; 5],
     pub selected: Option<Uuid>,
     pub panel: bool,
     pub tab: usize,
@@ -635,7 +670,8 @@ pub(super) struct TableState {
 impl Default for TableState {
     fn default() -> Self {
         Self {
-            widths: COLUMNS.map(|c| c.2),
+            widths: DEFAULT_COLUMNS.map(|c| CATALOG[c].2),
+            columns: DEFAULT_COLUMNS,
             selected: None,
             panel: false,
             tab: 0,
@@ -658,8 +694,31 @@ impl TableState {
         self.panel = true;
         self.focus = Some(id);
     }
+    pub fn column(&self, slot: usize) -> (&'static str, usize, f32) {
+        CATALOG[self.columns[slot].min(CATALOG.len() - 1)]
+    }
+
+    /// Ustawia kolumnę w miejscu `slot`; gdy była już widoczna gdzie indziej, zamienia miejsca.
+    pub fn set_column(&mut self, slot: usize, column: usize) {
+        if column >= CATALOG.len() || slot >= self.columns.len() {
+            return;
+        }
+        if let Some(other) = self.columns.iter().position(|c| *c == column) {
+            self.columns.swap(slot, other);
+            self.widths.swap(slot, other);
+        } else {
+            self.columns[slot] = column;
+            self.widths[slot] = CATALOG[column].2;
+        }
+    }
+
+    pub fn reset_columns(&mut self) {
+        self.columns = DEFAULT_COLUMNS;
+        self.widths = DEFAULT_COLUMNS.map(|c| CATALOG[c].2);
+    }
+
     pub fn sort(&self, rows: &mut [Row]) {
-        let field = COLUMNS[self.order].1;
+        let field = self.column(self.order).1;
         match field {
             1 => rows.sort_by_key(|r| (r.address, r.h.id)),
             _ => rows.sort_by_cached_key(|r| (r.fields[field].to_lowercase(), r.address, r.h.id)),
@@ -675,7 +734,8 @@ impl TableState {
         ui.painter().rect_filled(rect, 6., p.raised);
         let mut x = rect.left();
         let mut changed = false;
-        for (i, (title, _, _)) in COLUMNS.iter().enumerate() {
+        for i in 0..self.columns.len() {
+            let title = self.column(i).0;
             let area = egui::Rect::from_min_size(
                 egui::pos2(x, rect.top()),
                 vec2(widths[i], rect.height()),
@@ -693,6 +753,22 @@ impl TableState {
                 self.order = i;
                 changed = true;
             }
+            sort.context_menu(|ui| {
+                ui.label(Text::new("Kolumna").font(bold(12.)));
+                for (c, (name, _, _)) in CATALOG.iter().enumerate() {
+                    if ui.selectable_label(self.columns[i] == c, *name).clicked() {
+                        self.set_column(i, c);
+                        changed = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Przywróć domyślne kolumny").clicked() {
+                    self.reset_columns();
+                    changed = true;
+                    ui.close();
+                }
+            });
             let arrow = if self.order != i {
                 ""
             } else if self.descending {
@@ -707,7 +783,7 @@ impl TableState {
                 bold(13.),
                 if self.order == i { p.accent2 } else { p.text },
             );
-            if i + 1 == COLUMNS.len() {
+            if i + 1 == self.columns.len() {
                 continue;
             }
             let handle =
@@ -733,7 +809,7 @@ impl TableState {
             } else if grip.double_clicked()
                 || grip.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
             {
-                self.widths = COLUMNS.map(|c| c.2);
+                self.widths = self.columns.map(|c| CATALOG[c].2);
             } else if grip.dragged() {
                 // Kolumna rośnie kosztem sąsiedniej, więc tabela nie wychodzi poza okno.
                 let d = grip
@@ -1327,6 +1403,7 @@ impl App {
         let p = self.p;
         let avail = ui.available_width();
         let widths = fit_columns(self.table_state.widths, (avail - 1.).max(710.));
+        let columns = self.table_state.columns;
         let mut clicked = None;
         let width = widths.iter().sum::<f32>();
         let height = (ui.available_height() - 38. - if width > avail { 8. } else { 0. }).max(60.);
@@ -1385,7 +1462,8 @@ impl App {
                                     Stroke::new(1., p.border),
                                 );
                                 let mut x = rect.left();
-                                for (j, (_, field, _)) in COLUMNS.iter().copied().enumerate() {
+                                for j in 0..columns.len() {
+                                    let field = CATALOG[columns[j].min(CATALOG.len() - 1)].1;
                                     let mut area = egui::Rect::from_min_size(
                                         egui::pos2(x, rect.top()),
                                         vec2(widths[j], 38.),
@@ -2006,6 +2084,32 @@ mod tests {
     }
 
     #[test]
+    fn columns_can_be_chosen_swapped_reset_and_persist() -> Result<()> {
+        let mut a = App::default();
+        a.show_sample()?;
+        let segment = CATALOG.iter().position(|c| c.0 == "Segment").unwrap();
+        a.table_state.set_column(4, segment);
+        assert_eq!(a.table_state.column(4).0, "Segment");
+        // Kolumna już widoczna zamienia się miejscami zamiast się dublować.
+        a.table_state.set_column(0, segment);
+        assert_eq!(a.table_state.column(0).0, "Segment");
+        assert_eq!(a.table_state.column(4).0, "IP");
+        a.refresh();
+        assert!(a.rows.iter().all(|r| !r.fields[16].is_empty()));
+        let mut b = App::default();
+        b.restore_prefs(&a.prefs_json());
+        assert_eq!(b.table_state.columns, a.table_state.columns);
+        b.restore_prefs(r#"{"columns3":[0,0,1,2,3]}"#);
+        b.table_state.reset_columns();
+        assert_eq!(b.table_state.columns, DEFAULT_COLUMNS);
+        for order in 0..5 {
+            a.table_state.order = order;
+            a.table_state.sort(&mut a.rows);
+        }
+        Ok(())
+    }
+
+    #[test]
     fn segment_filter_keeps_only_hosts_of_that_segment() -> Result<()> {
         let mut a = App::default();
         a.show_sample()?;
@@ -2310,7 +2414,7 @@ mod tests {
         }
         assert_eq!(fit_columns(a.table_state.widths, 300.), [MIN_COLUMN; 5]);
         assert_eq!(
-            COLUMNS.map(|c| c.0),
+            DEFAULT_COLUMNS.map(|c| CATALOG[c].0),
             ["IP", "MAC", "Nazwa", "Producent", "Model"]
         );
         Ok(())

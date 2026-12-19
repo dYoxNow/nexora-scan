@@ -221,7 +221,7 @@ fn assets_csv(i: &Input<'_>) -> Result<Vec<u8>> {
             host_name(i, h.id),
             a.asset_id.clone(),
             a.owner.clone(),
-            format!("{:?}", a.criticality),
+            a.criticality.label().into(),
             a.function.clone(),
             a.eol.clone(),
             a.verified.map(crate::domain::iso).unwrap_or_default(),

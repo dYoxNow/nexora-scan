@@ -33,7 +33,7 @@ impl App {
             "intro_seen": self.intro.seen,
             "adapter_widths":self.adapter_widths,
             "root": self.workspace.root,
-            "verbose":self.term.verbose,"columns2": self.table_state.widths,
+            "verbose":self.term.verbose,"columns2": self.table_state.widths,"columns3": self.table_state.columns,
             "last_dir": self.last_dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
             "card": self.cards.get(self.card).map(|c| c.guid.clone()).or_else(|| self.preferred_card.clone()),
             "scan": scan,
@@ -73,6 +73,12 @@ impl App {
         }
         self.wizard.off = v["wizard_off"].as_bool().unwrap_or(false);
         self.intro.seen = v["intro_seen"].as_bool().unwrap_or(false);
+        if let Ok(columns) = serde_json::from_value::<[usize; 5]>(v["columns3"].clone()) {
+            let unique: std::collections::BTreeSet<usize> = columns.iter().copied().collect();
+            if unique.len() == 5 && columns.iter().all(|c| *c < super::hosts::CATALOG.len()) {
+                self.table_state.columns = columns;
+            }
+        }
         if let Some(o) = v["operator"].as_str() {
             self.operator = o.to_owned();
         }
