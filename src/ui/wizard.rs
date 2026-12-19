@@ -94,6 +94,58 @@ impl App {
         }
     }
 
+    /// Zapisuje bieżący projekt jako szablon użytkownika (E1).
+    pub(super) fn save_project_template(&mut self, name: &str) -> Result<()> {
+        use crate::scan::profiles::{IT, OT, UNSAVED};
+        let profile = match self.profiles.id.as_str() {
+            UNSAVED if self.preset == Preset::Ot => OT,
+            UNSAVED => IT,
+            id => id,
+        };
+        let t = templates::from_project(
+            name,
+            profile,
+            &self.project.segments,
+            self.profiles.separation,
+            self.project.template.as_ref(),
+        );
+        templates::Library::user()
+            .context("Brak folderu ustawień użytkownika (%APPDATA%).")?
+            .save(&t)?;
+        self.wizard.user.retain(|u| u.id != t.id);
+        self.wizard.user.push(t.clone());
+        self.message = format!("Zapisano szablon „{}”.", t.name);
+        Ok(())
+    }
+
+    /// Import szablonu z pliku .json do biblioteki użytkownika (E1).
+    pub(super) fn import_template(&mut self) -> Result<()> {
+        let Some(path) = self.ask_open("Szablon", &["json"]) else {
+            return Ok(());
+        };
+        let t = templates::Library::user()
+            .context("Brak folderu ustawień użytkownika (%APPDATA%).")?
+            .import(&path)?;
+        self.wizard.user.push(t.clone());
+        self.message = format!("Zaimportowano szablon „{}”.", t.name);
+        Ok(())
+    }
+
+    /// Eksport szablonu projektu do pliku .json, np. dla innego komputera.
+    pub(super) fn export_template(&mut self) -> Result<()> {
+        let t = self
+            .project
+            .template
+            .clone()
+            .context("Projekt nie ma szablonu.")?;
+        let Some((path, replace)) = self.ask_save(&t.name, "json") else {
+            return Ok(());
+        };
+        super::state::write_file(&path, t.to_json()?.as_bytes(), replace)?;
+        self.message = format!("Zapisano {}.", path.display());
+        Ok(())
+    }
+
     pub(super) fn clear_template(&mut self) {
         self.segment.planned.clear();
         self.segment.template_id = None;
@@ -205,8 +257,15 @@ impl App {
             }
             ui.add_space(4.);
         }
-        if ui.add(ghost(&p, "Bez szablonu")).clicked() {
-            picked = Some(None);
+        let mut import = false;
+        ui.horizontal(|ui| {
+            if ui.add(ghost(&p, "Bez szablonu")).clicked() {
+                picked = Some(None);
+            }
+            import = ui.add(ghost(&p, "Importuj szablon…")).clicked();
+        });
+        if import {
+            self.action(Self::import_template);
         }
         match picked {
             Some(Some(t)) => {

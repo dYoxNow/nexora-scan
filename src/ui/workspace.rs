@@ -703,6 +703,23 @@ impl App {
             ) {
                 self.action(Self::copy_project);
             }
+            let open = !self.busy() && self.project.db.is_some();
+            if item(ui, "Zapisz projekt jako szablon…", "", open) {
+                self.profiles.dialog = Some(super::profiles::Dialog::SaveTemplate(
+                    self.project.site.clone(),
+                ));
+            }
+            if item(ui, "Importuj szablon…", "", !self.busy()) {
+                self.action(Self::import_template);
+            }
+            if item(
+                ui,
+                "Eksportuj szablon projektu…",
+                "",
+                self.project.template.is_some(),
+            ) {
+                self.action(Self::export_template);
+            }
             let pin = if self.workspace.pinned.contains(&self.project.path) {
                 "Odepnij projekt"
             } else {

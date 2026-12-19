@@ -174,9 +174,60 @@ pub fn project_copy(text: Option<&str>) -> Option<Template> {
     Template::from_json(text?).ok()
 }
 
+/// Szablon z bieżącego projektu (E1): segmenty, profil i test separacji. Reguły, pola
+/// rejestru i sekcje raportu przechodzą z szablonu, od którego projekt wystartował.
+/// Zakresy adresów są tylko podpowiedzią; hasła i community nigdy nie trafiają do szablonu.
+pub fn from_project(
+    name: &str,
+    profile_id: &str,
+    segments: &[crate::segments::Segment],
+    separation: bool,
+    base: Option<&Template>,
+) -> Template {
+    let name: String = name.trim().chars().take(80).collect();
+    Template {
+        v: 1,
+        id: new_id(&name),
+        description: base.map(|b| b.description.clone()).unwrap_or_default(),
+        builtin: false,
+        profile_id: profile_id.to_owned(),
+        segments: segments
+            .iter()
+            .filter(|s| !s.name.trim().is_empty())
+            .take(32)
+            .map(|s| SegmentPlan {
+                name: s.name.trim().to_owned(),
+                kind: s.kind,
+                vlan: s.vlan.filter(|v| (1..=4094).contains(v)),
+                ranges_hint: s.ranges.iter().take(16).cloned().collect(),
+                expected_dhcp: s.expected_dhcp.is_some(),
+            })
+            .collect(),
+        separation_test: separation,
+        required_asset_fields: base
+            .map(|b| b.required_asset_fields.clone())
+            .unwrap_or_default(),
+        rule_overrides: base.map(|b| b.rule_overrides.clone()).unwrap_or_default(),
+        report_sections: base.map(|b| b.report_sections.clone()).unwrap_or_default(),
+        extra_tcp_ports: base.map(|b| b.extra_tcp_ports.clone()).unwrap_or_default(),
+        name,
+    }
+}
+
 pub fn new_id(name: &str) -> String {
     let slug: String = name
         .chars()
+        .map(|c| match c.to_lowercase().next().unwrap_or(c) {
+            'ą' => 'a',
+            'ć' => 'c',
+            'ę' => 'e',
+            'ł' => 'l',
+            'ń' => 'n',
+            'ó' => 'o',
+            'ś' => 's',
+            'ź' | 'ż' => 'z',
+            other => other,
+        })
         .map(|c| {
             if c.is_ascii_alphanumeric() {
                 c.to_ascii_lowercase()
@@ -361,6 +412,38 @@ mod tests {
         assert_eq!(project_copy(Some(&t.to_json()?)), Some(t));
         assert!(project_copy(Some("{")).is_none());
         assert!(project_copy(None).is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn project_becomes_a_template_without_secrets() -> Result<()> {
+        use crate::segments::Segment;
+        let mut ot = Segment::new("OT hala", SegmentKind::Vlan);
+        ot.vlan = Some(20);
+        ot.ranges = vec!["10.20.0.0/24".into()];
+        ot.expected_dhcp = Some("10.20.0.1".into());
+        let base = find("farma-pv", &[]).context("brak szablonu")?;
+        let t = from_project(
+            "  Mój zakład  ",
+            profiles::OT,
+            &[ot, Segment::new(" ", SegmentKind::Lan)],
+            true,
+            Some(&base),
+        );
+        t.validate()?;
+        assert_eq!(t.name, "Mój zakład");
+        assert!(!t.builtin && t.id.starts_with("moj-zaklad-"));
+        assert_eq!(t.segments.len(), 1);
+        assert_eq!(t.segments[0].vlan, Some(20));
+        assert!(t.segments[0].expected_dhcp);
+        assert!(t.separation_test);
+        assert_eq!(t.rule_overrides, base.rule_overrides);
+        let json = t.to_json()?;
+        assert!(!json.contains("community") && !json.contains("password"));
+        let dir = tempfile::tempdir()?;
+        let lib = Library::new(dir.path());
+        lib.save(&t)?;
+        assert_eq!(lib.load(), vec![t]);
         Ok(())
     }
 }
