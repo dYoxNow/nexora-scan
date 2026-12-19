@@ -32,6 +32,8 @@ try {
     $p = Start-Process -FilePath (Join-Path $bin 'nexora-scan.exe') `
         -ArgumentList '--verify-runtime', '--out', "`"$target`"" `
         -Credential $cred -LoadUserProfile -WorkingDirectory $bin -Wait -PassThru -WindowStyle Hidden
+    $err = Join-Path $target 'error.txt'
+    if (Test-Path $err) { Write-Host "Przyczyna: $(Get-Content $err -Raw)" }
     if ($p.ExitCode -ne 0) { throw "Program zakończył się kodem $($p.ExitCode) na koncie zwykłego użytkownika." }
     $report = Get-Content (Join-Path $target 'runtime.json') -Raw | ConvertFrom-Json
     if ($report.access.elevated -ne $false) { throw 'Proces miał podniesiony token.' }

@@ -27,7 +27,12 @@ fn main() -> Result<()> {
             std::fs::create_dir_all(path)?;
         }
         if args[0] == "--verify-runtime" {
-            return runtime_check(path);
+            let result = runtime_check(path);
+            if let Err(e) = &result {
+                // Program okienkowy nie ma konsoli: przyczynę zapisujemy obok wyniku.
+                let _ = std::fs::write(path.join("error.txt"), format!("{e:#}"));
+            }
+            return result;
         }
         return nexora_scan::notices::Notices::read()?.write_to(path);
     }
