@@ -244,18 +244,8 @@ impl App {
         m
     }
 
-    /// Uruchamia test separacji z bieżącej karty w osobnym wątku (C4). Tylko ICMP i
-    /// połączenia TCP na znane otwarte porty, w limitach wybranego profilu.
-    pub(super) fn start_separation(&mut self) -> Result<()> {
-        ensure!(self.audit.separation.is_none(), "Test separacji już trwa.");
-        ensure!(
-            self.profile != crate::scan::plan::Profile::PassiveOnly,
-            "Wybierz profil przed testem separacji."
-        );
-        let (_, card, _) = self.plan()?;
-        let source = crate::scan::plan::source_prefix(&card)
-            .context("Karta nie ma adresu IPv4, z którego można testować.")?;
-        let (from, _, _) = self.chosen_segment();
+    /// Cele testu separacji: najnowszy skan każdego innego segmentu (C4).
+    pub(super) fn separation_targets(&self, from: Uuid) -> Option<Vec<separation::Target>> {
         let mut latest: BTreeMap<Uuid, &crate::classify::Review> = BTreeMap::new();
         for r in &self.project.scans {
             if let Some(seg) = self.project.scan_segments.get(&r.scan.id)
@@ -268,10 +258,24 @@ impl App {
             .into_iter()
             .flat_map(|(seg, r)| separation::targets_of(seg, r))
             .collect();
+        (!targets.is_empty()).then_some(targets)
+    }
+
+    /// Uruchamia test separacji z bieżącej karty w osobnym wątku (C4). Tylko ICMP i
+    /// połączenia TCP na znane otwarte porty, w limitach wybranego profilu.
+    pub(super) fn start_separation(&mut self) -> Result<()> {
+        ensure!(self.audit.separation.is_none(), "Test separacji już trwa.");
         ensure!(
-            !targets.is_empty(),
-            "Brak znanych hostów w innych segmentach. Przeskanuj najpierw pozostałe segmenty."
+            self.profile != crate::scan::plan::Profile::PassiveOnly,
+            "Wybierz profil przed testem separacji."
         );
+        let (_, card, _) = self.plan()?;
+        let source = crate::scan::plan::source_prefix(&card)
+            .context("Karta nie ma adresu IPv4, z którego można testować.")?;
+        let (from, _, _) = self.chosen_segment();
+        let targets = self.separation_targets(from).context(
+            "Brak znanych hostów w innych segmentach. Przeskanuj najpierw pozostałe segmenty.",
+        )?;
         let profile = self.profile;
         let (tx, rx) = std::sync::mpsc::channel();
         self.audit.separation = Some(rx);

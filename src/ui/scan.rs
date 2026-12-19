@@ -1504,6 +1504,13 @@ impl App {
             sum.findings(),
             sum.high(),
         ));
+        // C4: etap testu separacji, gdy włączony i są znane hosty innych segmentów.
+        if self.profiles.separation
+            && !self.cards.is_empty()
+            && self.separation_targets(segment).is_some()
+        {
+            self.action(Self::start_separation);
+        }
         count
     }
 
@@ -2199,6 +2206,13 @@ impl App {
                     if self.snmp {
                         self.snmp_fields(ui, inner);
                     }
+                    theme::switch_row(
+                        &p,
+                        ui,
+                        &mut self.profiles.separation,
+                        "Test separacji po skanie",
+                    )
+                    .on_hover_text("Po skanie sprawdza, czy z tego miejsca odpowiadają znane hosty innych segmentów: jedno ICMP i znane otwarte porty TCP, bez zapytań OT.");
                     theme::switch_row(
                         &p,
                         ui,

@@ -65,6 +65,7 @@ impl App {
             self.ports = ports;
             self.set_preset(Preset::Custom);
         }
+        self.profiles.separation = t.separation_test;
         let mut planned = Vec::new();
         for plan in &t.segments {
             let id = match self
