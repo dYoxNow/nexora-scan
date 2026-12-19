@@ -491,8 +491,13 @@ impl Recorder {
         let mut gone = Vec::new();
         for (ip, host) in &self.hosts {
             if ip.is_ipv6()
-                && let Some(target) =
-                    mac_of(&self.scan.observations, host.id).and_then(|mac| v4.get(&mac).copied())
+                && let Some(target) = mac_of(&self.scan.observations, host.id)
+                    .or_else(|| {
+                        self.v6_macs
+                            .get(ip)
+                            .map(|m| arp::format(m).to_ascii_lowercase())
+                    })
+                    .and_then(|mac| v4.get(&mac).copied())
             {
                 moved.insert(host.id, target);
                 gone.push((*ip, host.last_seen));
