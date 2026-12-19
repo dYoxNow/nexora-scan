@@ -135,7 +135,7 @@ impl Map {
 
     pub fn edges(&self, view: View) -> &[Link] {
         match view {
-            View::L3 => &[],
+            View::L3 | View::Zones => &[],
             View::L2 => &self.links,
         }
     }

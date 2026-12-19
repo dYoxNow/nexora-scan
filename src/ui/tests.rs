@@ -105,10 +105,10 @@ fn views_render_in_every_theme_and_preserve_project_isolation() -> Result<()> {
                 assert!(frame(&mut app, &ctx, size) > 0);
             }
             if page == 1 {
-                app.view = if app.view == View::L3 {
-                    View::L2
-                } else {
-                    View::L3
+                app.view = match app.view {
+                    View::L3 => View::L2,
+                    View::L2 => View::Zones,
+                    View::Zones => View::L3,
                 };
             }
             if page == 2 {
@@ -713,6 +713,18 @@ fn old_column_widths_follow_their_fields_once() {
 }
 
 #[test]
+fn scan_notification_setting_persists_and_defaults_on() {
+    let mut app = App::default();
+    app.restore_prefs("{}");
+    assert!(!app.audit.notify_off);
+    app.audit.notify_off = true;
+    let json = app.prefs_json();
+    let mut other = App::default();
+    other.restore_prefs(&json);
+    assert!(other.audit.notify_off);
+}
+
+#[test]
 fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
     for size in [vec2(1040., 640.), vec2(1366., 768.), vec2(1920., 1080.)] {
         let ctx = egui::Context::default();
@@ -727,6 +739,7 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             (Some(1), 4),
             (Some(1), 2),
             (Some(0), 3),
+            (Some(0), 5),
             (None, 0),
         ] {
             a.table_state.collapse();
@@ -770,6 +783,41 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             assert!(a.table_state.rendered > 0);
         }
     }
+}
+
+#[test]
+fn host_card_lists_findings_of_that_host() {
+    let ctx = egui::Context::default();
+    let mut a = App::default();
+    a.show_sample().unwrap();
+    a.jump(1);
+    let findings = a.findings_of(a.current);
+    let Some(f) = findings.first() else {
+        panic!("przykładowy projekt powinien mieć ustalenia");
+    };
+    let title = f.title.clone();
+    a.table_state.focus(f.host);
+    a.table_state.tab = 5;
+    let size = vec2(1366., 768.);
+    frame(&mut a, &ctx, size);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ui| a.shell(ui),
+    );
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == &title), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Otwórz w audycie"));
 }
 
 #[test]
@@ -1213,4 +1261,23 @@ fn intro_is_shown_until_closed_once_and_can_be_reopened() {
     assert!(again.intro.seen);
     again.intro.show();
     assert!(again.intro.open && again.intro.page == 0);
+}
+
+#[test]
+fn interrupted_scan_resumes_in_the_same_visit_and_then_counts_as_done() -> Result<()> {
+    let mut app = App::default();
+    let mut first = host_scan("192.168.1.10", "00:11:22:00:00:01", 100);
+    first.status = crate::model::ScanStatus::Interrupted;
+    app.finish_review(first);
+    assert!(app.resumable().is_some());
+    assert_eq!(app.build_summary().interrupted, 1);
+    app.resume_scan()?;
+    assert!(app.segment.resume);
+    assert_eq!(app.range, "192.168.1.0/24");
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 200));
+    assert_eq!(app.project.visits.len(), 1);
+    assert_eq!(app.project.visits[0].scans.len(), 2);
+    assert!(app.resumable().is_none());
+    assert_eq!(app.build_summary().interrupted, 0);
+    Ok(())
 }

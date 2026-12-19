@@ -459,6 +459,7 @@ impl App {
         }
         self.map = Map::from_review(now);
         self.rows.extend(hosts::rows(now, &self.delta));
+        self.fill_audit_columns();
         self.table_state.sort(&mut self.rows);
     }
 

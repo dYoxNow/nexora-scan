@@ -59,6 +59,24 @@ impl ScanHandle {
             thread: None,
         }
     }
+    /// Nagrane zdarzenia z wątkiem, który trwa do `stop()`: skan wygląda na niezakończony.
+    #[cfg(test)]
+    pub(crate) fn recorded_running(events: Receiver<ScanEvent>) -> Self {
+        let cancel: Arc<AtomicBool> = Default::default();
+        let flag = Arc::clone(&cancel);
+        let thread = std::thread::spawn(move || {
+            while !flag.load(Ordering::Acquire) {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            ScanStatus::Interrupted
+        });
+        Self {
+            events,
+            packets: Default::default(),
+            cancel,
+            thread: Some(thread),
+        }
+    }
     pub fn stop(&self) {
         self.cancel.store(true, Ordering::Release);
     }

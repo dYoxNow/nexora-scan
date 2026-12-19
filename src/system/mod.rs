@@ -134,6 +134,13 @@ pub fn is_elevated() -> Option<bool> {
     (ok != 0).then_some(info.TokenIsElevated != 0)
 }
 
+/// Czy język interfejsu Windows użytkownika jest polski (główny identyfikator 0x15).
+pub fn ui_language_is_polish() -> bool {
+    // SAFETY: bez argumentów, zwraca identyfikator języka.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    id & 0x3ff == 0x15
+}
+
 pub fn utc_offset_seconds() -> i32 {
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };
