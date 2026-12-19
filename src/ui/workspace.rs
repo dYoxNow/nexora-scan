@@ -651,7 +651,7 @@ impl App {
             ui.spacing_mut().button_padding.x = 9.;
         }
         fn item(ui: &mut Ui, title: &str, key: &str, enabled: bool) -> bool {
-            let button = Button::new(title)
+            let button = Button::new(crate::i18n::tr(title))
                 .shortcut_text(key)
                 .min_size(vec2(ui.available_width(), 29.));
             if ui.add_enabled(enabled, button).clicked() {
@@ -663,7 +663,7 @@ impl App {
         }
         let idle = !self.busy() && self.pending.is_none();
         let data = !self.project.reviews.is_empty();
-        let file = ui.menu_button("Plik", |ui| {
+        let file = ui.menu_button(crate::i18n::tr("Plik"), |ui| {
             setup(ui);
             if item(ui, "Nowy projekt…", "Ctrl+N", idle) {
                 self.action(|s| s.create(None));
@@ -717,7 +717,7 @@ impl App {
         if ui.input(|i| i.key_pressed(Key::F10)) {
             file.response.request_focus();
         }
-        ui.menu_button("Edytuj", |ui| {
+        ui.menu_button(crate::i18n::tr("Edytuj"), |ui| {
             setup(ui);
             if item(ui, "Szukaj w aplikacji", "Ctrl+F", true) {
                 self.open_search();
@@ -741,7 +741,7 @@ impl App {
                 }
             }
             ui.separator();
-            ui.checkbox(&mut self.term.verbose, "Pełny dziennik");
+            ui.checkbox(&mut self.term.verbose, crate::i18n::tr("Pełny dziennik"));
             if item(ui, "Kopiuj dziennik", "", true) {
                 ui.ctx().copy_text(self.term.text());
             }
@@ -753,7 +753,7 @@ impl App {
                 self.settings = true;
             }
         });
-        ui.menu_button("Widok", |ui| {
+        ui.menu_button(crate::i18n::tr("Widok"), |ui| {
             setup(ui);
             for (n, title) in SECTIONS.iter().enumerate() {
                 if item(ui, title, &format!("Ctrl+{}", n + 1), true) {
@@ -772,7 +772,7 @@ impl App {
                 self.jump(1);
                 self.view = View::Zones;
             }
-            ui.menu_button("Kolumny listy hostów", |ui| {
+            ui.menu_button(crate::i18n::tr("Kolumny listy hostów"), |ui| {
                 for slot in 0..self.table_state.columns.len() {
                     ui.menu_button(
                         format!("Kolumna {}: {}", slot + 1, self.table_state.column(slot).0),
@@ -840,7 +840,7 @@ impl App {
                 self.travel(false);
             }
         });
-        ui.menu_button("Pomoc", |ui| {
+        ui.menu_button(crate::i18n::tr("Pomoc"), |ui| {
             setup(ui);
             if item(ui, "Skróty i instrukcja", "F1", true) {
                 self.help = true;

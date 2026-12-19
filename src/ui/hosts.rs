@@ -779,7 +779,7 @@ impl TableState {
             cell(
                 ui,
                 area,
-                &format!("{title}{arrow}"),
+                &format!("{}{arrow}", crate::i18n::tr(title)),
                 bold(13.),
                 if self.order == i { p.accent2 } else { p.text },
             );

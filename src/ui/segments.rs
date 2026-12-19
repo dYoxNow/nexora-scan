@@ -425,7 +425,7 @@ impl App {
                     *m.entry(*s).or_default() += 1;
                     m
                 });
-        egui::Window::new(Text::new("Segmenty projektu").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Segmenty projektu")).font(bold(17.)))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)

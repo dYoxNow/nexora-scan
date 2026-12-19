@@ -309,7 +309,8 @@ impl App {
         } else {
             self.workspace.review_tab
         };
-        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, 760.) {
+        let bar = ui.available_width().min(760.);
+        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, bar) {
             self.workspace.reports = tab == audit::ReviewTab::Reports;
             if !self.workspace.reports {
                 self.workspace.review_tab = tab;

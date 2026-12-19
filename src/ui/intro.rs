@@ -45,7 +45,7 @@ impl App {
         }
         let p = self.p;
         let mut close = false;
-        egui::Window::new(Text::new("Witaj w Nexora Scan").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Witaj w Nexora Scan")).font(bold(17.)))
             .collapsible(false)
             .resizable(false)
             .default_width(480.)

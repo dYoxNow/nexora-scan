@@ -783,7 +783,7 @@ impl App {
         let p = self.p;
         let mut settings = self.settings;
         let mut mode = None;
-        egui::Window::new(Text::new("Ustawienia").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Ustawienia")).font(bold(17.)))
             .open(&mut settings)
             .collapsible(false)
             .resizable(false)
@@ -791,6 +791,21 @@ impl App {
             .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
             .show(ctx, |ui| {
                 self.root_picker(ui);
+                caption(&p, ui, "Język interfejsu");
+                let mut lang = crate::i18n::current();
+                if theme::segmented(
+                    &p,
+                    ui,
+                    &mut lang,
+                    &[
+                        (crate::i18n::Lang::Pl, "Polski"),
+                        (crate::i18n::Lang::En, "English"),
+                    ],
+                    220.,
+                ) {
+                    crate::i18n::set(lang);
+                }
+                ui.add_space(6.);
                 caption(&p, ui, "Wygląd");
                 let mut m = self.mode;
                 if theme::segmented(
@@ -851,7 +866,7 @@ impl App {
         if let Some(m) = mode {
             self.set_mode(ctx, m);
         }
-        egui::Window::new(Text::new("Pomoc").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Pomoc")).font(bold(17.)))
             .open(&mut self.help)
             .collapsible(false)
             .resizable(false)

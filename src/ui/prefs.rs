@@ -31,6 +31,7 @@ impl App {
             "wide": self.wide,
             "wizard_off": self.wizard.off,
             "intro_seen": self.intro.seen,
+            "lang": crate::i18n::current().code(),
             "adapter_widths":self.adapter_widths,
             "root": self.workspace.root,
             "verbose":self.term.verbose,"columns2": self.table_state.widths,"columns3": self.table_state.columns,
@@ -73,6 +74,9 @@ impl App {
         }
         self.wizard.off = v["wizard_off"].as_bool().unwrap_or(false);
         self.intro.seen = v["intro_seen"].as_bool().unwrap_or(false);
+        if let Some(lang) = v["lang"].as_str().and_then(crate::i18n::Lang::parse) {
+            crate::i18n::set(lang);
+        }
         if let Ok(columns) = serde_json::from_value::<[usize; 5]>(v["columns3"].clone()) {
             let unique: std::collections::BTreeSet<usize> = columns.iter().copied().collect();
             if unique.len() == 5 && columns.iter().all(|c| *c < super::hosts::CATALOG.len()) {
@@ -99,7 +103,12 @@ impl App {
     }
 
     pub(super) fn load_prefs(&mut self) {
-        if let Some(json) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        let json = path().and_then(|p| std::fs::read_to_string(p).ok());
+        let saved_lang = json.as_deref().is_some_and(|j| j.contains("\"lang\""));
+        if !saved_lang {
+            crate::i18n::set(crate::i18n::system());
+        }
+        if let Some(json) = json {
             self.restore_prefs(&json);
         }
         self.intro.open = !self.intro.seen;

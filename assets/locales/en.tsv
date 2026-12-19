@@ -1,0 +1,120 @@
+pl	en
+Plik	File
+Edytuj	Edit
+Widok	View
+Pomoc	Help
+Skan	Scan
+Sieć	Network
+Przeglądy	Reviews
+Lista hostów	Host list
+Mapa	Map
+Strefy	Zones
+Mapa sieci	Network map
+Kolumny listy hostów	Host list columns
+Przywróć domyślne	Restore defaults
+Przywróć domyślne kolumny	Restore default columns
+Kolumna	Column
+Podsumowanie	Summary
+Ustalenia	Findings
+Plan działań	Action plan
+Separacja	Separation
+Porównanie	Comparison
+Raporty	Reports
+Eksportuj hosty do CSV…	Export hosts to CSV…
+Zamknij aplikację	Quit
+Szukaj w aplikacji	Search the app
+Szukaj hosta	Find host
+Wyczyść filtry	Clear filters
+Kopiuj adres IP	Copy IP address
+Kopiuj adres MAC	Copy MAC address
+Pełny dziennik	Full log
+Kopiuj dziennik	Copy log
+Wyczyść dziennik	Clear log
+Ustawienia…	Settings…
+Ustawienia	Settings
+Ustawienia wyglądu…	Appearance settings…
+Wygląd	Appearance
+Język interfejsu	Interface language
+Ukryj projekty	Hide projects
+Pokaż projekty	Show projects
+Drzewo projektów	Project tree
+Odśwież foldery	Refresh folders
+Wstecz	Back
+Dalej	Next
+Skróty i instrukcja	Shortcuts and manual
+O programie…	About…
+Zapisz licencje składników…	Save component licenses…
+Zapisz licencje składników	Save component licenses
+Odepnij projekt	Unpin project
+Przypnij projekt	Pin project
+Skanuj	Scan
+Następny segment	Next segment
+Wznów	Resume
+Raport przeglądu	Review report
+Opcje zaawansowane	Advanced options
+Nie pokazuj kreatora więcej	Do not show the wizard again
+Bez szablonu	No template
+Co badasz?	What are you scanning?
+Gdzie jesteś podłączony?	Where are you connected?
+Gotowe do startu	Ready to start
+Zaczynamy	Get started
+Pomiń	Skip
+Witaj w Nexora Scan	Welcome to Nexora Scan
+Hosty w segmentach	Hosts per segment
+Wymaga uwagi	Needs attention
+Czego nie zbadano	Not examined
+Podsumowanie przeglądu	Review summary
+Ustalenia przeglądu	Review findings
+Plan działań naprawczych	Remediation plan
+Separacja segmentów	Segment separation
+Zbadaj separację	Test separation
+Pokaż rozstrzygnięte	Show resolved
+Wszystkie ważności	All severities
+Zaakceptuj ryzyko…	Accept risk…
+Fałszywy alarm…	False positive…
+Dodaj do planu działań	Add to action plan
+Cofnij decyzję	Undo decision
+Zapisz decyzję	Save decision
+Dodaj działanie	Add action
+Usuń	Delete
+hostów	hosts
+nowe	new
+zniknęły	gone
+zmienione	changed
+ustaleń	findings
+wysokich i krytycznych	high and critical
+segmentów zbadanych	segments examined
+segmentów niezbadanych	segments not examined
+Krytyczne	Critical
+Wysokie	High
+Średnie	Medium
+Niskie	Low
+Informacyjne	Informational
+Otwarte	Open
+W toku	In progress
+Zamknięte	Closed
+Ryzyko zaakceptowane	Risk accepted
+po terminie	overdue
+ustalenie wróciło	finding returned
+można zamknąć	can be closed
+Segmenty projektu	Project segments
+Profil skanu	Scan profile
+Opcje dodatkowe	Additional options
+Zakres adresów	Address range
+Segment	Segment
+Nazwa	Name
+Producent	Vendor
+Model	Model
+System	System
+Czas odp.	Response time
+Krytyczność	Criticality
+Właściciel	Owner
+Koniec wsparcia	End of support
+Widziany	Seen
+Rodzaj	Type
+Obecne	Present
+Nowe	New
+Zmienione	Changed
+Brakujące	Missing
+Eksport CSV	Export CSV
+Utwórz projekt…	Create project…

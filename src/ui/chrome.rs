@@ -439,7 +439,7 @@ impl App {
                     ui.painter().text(
                         r.center_top() + vec2(0., 34.),
                         egui::Align2::CENTER_CENTER,
-                        title,
+                        crate::i18n::tr(title),
                         if active {
                             bold(13.)
                         } else {
