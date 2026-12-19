@@ -277,6 +277,19 @@ impl App {
                 });
                 ui.add_space(4.);
             }
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [150., 36.],
+                    egui::Label::new(Text::new("Raport przeglądu").color(p.text)),
+                );
+                if ui
+                    .add_enabled(saved, theme::primary(&p, "ZIP + SHA-256"))
+                    .on_hover_text("Raport PDF oraz ustalenia, plan działań, segmenty, separacja i rejestr zasobów w CSV i JSON. Raport dokumentuje stan, nie stwierdza zgodności.")
+                    .clicked()
+                {
+                    self.action(Self::make_review_report);
+                }
+            });
             if !saved {
                 theme::caption(
                     &p,
@@ -291,27 +304,41 @@ impl App {
 
     pub(super) fn reviews(&mut self, ui: &mut Ui) {
         let p = self.p;
-        theme::segmented(
-            &p,
-            ui,
-            &mut self.workspace.reports,
-            &[(false, "Porównanie"), (true, "Raporty")],
-            238.,
-        );
+        let mut tab = if self.workspace.reports {
+            audit::ReviewTab::Reports
+        } else {
+            self.workspace.review_tab
+        };
+        let bar = ui.available_width().min(760.);
+        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, bar) {
+            self.workspace.reports = tab == audit::ReviewTab::Reports;
+            if !self.workspace.reports {
+                self.workspace.review_tab = tab;
+            }
+        }
         ui.add_space(6.);
         ui.horizontal_top(|ui| {
             let rest = ui.available_width();
             ui.vertical(|ui| {
                 ui.set_width(rest);
                 ScrollArea::vertical()
-                    .id_salt(("comparison", self.workspace.reports))
+                    .id_salt(("comparison", tab as u8))
                     .show(ui, |ui| {
                         ui.set_width(rest - 2.);
                         self.comparison_fields(ui);
+                        match tab {
+                            audit::ReviewTab::Summary => return self.summary_tab(ui),
+                            audit::ReviewTab::Findings => return self.findings_tab(ui),
+                            audit::ReviewTab::Actions => return self.actions_tab(ui),
+                            audit::ReviewTab::Separation => return self.separation_tab(ui),
+                            _ => {}
+                        }
                         if self.workspace.reports {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.operator)
                                     .min_size(vec2(0., theme::FIELD_H))
+                                    .margin(egui::Margin::ZERO)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(ui.available_width())
                                     .hint_text("Wykonawca raportu"),
                             );

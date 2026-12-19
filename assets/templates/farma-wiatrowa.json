@@ -1,0 +1,50 @@
+{
+  "v": 1,
+  "id": "farma-wiatrowa",
+  "name": "Farma wiatrowa",
+  "description": "Sterowniki turbin, SCADA, IEC 104, IEC 61850 MMS i OPC UA.",
+  "builtin": true,
+  "profile_id": "ot",
+  "segments": [
+    {
+      "name": "Turbiny",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "SCADA",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "Zdalny dostęp",
+      "kind": "vpn",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    }
+  ],
+  "separation_test": false,
+  "required_asset_fields": [
+    "owner",
+    "criticality",
+    "function"
+  ],
+  "rule_overrides": {},
+  "report_sections": [
+    "ustalenia",
+    "plan",
+    "aktywa",
+    "separacja",
+    "zmiany"
+  ],
+  "extra_tcp_ports": [
+    102,
+    2404,
+    4840
+  ]
+}

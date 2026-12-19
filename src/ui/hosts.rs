@@ -47,7 +47,17 @@ pub(super) struct Conditions {
     listening: Option<bool>,
     /// Rodzaj urządzenia (etykieta klasy).
     class: String,
+    /// Segment (identyfikator i nazwa do etykiety filtra).
+    pub(super) segment: Option<(Uuid, String)>,
+    /// Brakujące dane rejestru zasobów (D1): `Some(true)` – hosty z brakami.
+    register: Option<bool>,
+    /// Pola rejestru wymagane w szablonie projektu; ustawiane z projektu, nie zapisywane.
+    #[serde(skip)]
+    pub(super) required: Vec<String>,
 }
+
+/// Pola rejestru sprawdzane, gdy projekt nie ma szablonu albo szablon ich nie wymienia.
+pub(super) const DEFAULT_REQUIRED: [&str; 2] = ["owner", "criticality"];
 
 enum Subnet {
     Cidr(ipnet::IpNet),
@@ -94,6 +104,11 @@ impl Conditions {
             self.exclude.trim().is_empty() || !exclude.is_empty(),
             "Podaj numery portów do wykluczenia."
         );
+        let required: Vec<&str> = if self.required.is_empty() {
+            DEFAULT_REQUIRED.to_vec()
+        } else {
+            self.required.iter().map(String::as_str).collect()
+        };
         Ok(move |r: &Row| {
             let fields = [
                 &r.fields[5],
@@ -128,6 +143,10 @@ impl Conditions {
                 && self.unknown.is_none_or(|b| b == r.unknown)
                 && self.listening.is_none_or(|b| b == !r.open.is_empty())
                 && (self.class.is_empty() || self.class == r.fields[4])
+                && self.segment.as_ref().is_none_or(|(id, _)| *id == r.segment)
+                && self
+                    .register
+                    .is_none_or(|b| b == !r.h.asset.missing(&required).is_empty())
         })
     }
 
@@ -224,6 +243,20 @@ impl Conditions {
         if !self.class.is_empty() {
             list.push((18, format!("Rodzaj: {}", self.class)));
         }
+        if let Some((_, name)) = &self.segment {
+            list.push((19, format!("Segment: {name}")));
+        }
+        if let Some(b) = self.register {
+            list.push((
+                20,
+                if b {
+                    "Brakujące dane rejestru"
+                } else {
+                    "Rejestr kompletny"
+                }
+                .into(),
+            ));
+        }
         list
     }
     fn remove(&mut self, i: usize) {
@@ -244,7 +277,9 @@ impl Conditions {
             15 => self.exclude.clear(),
             16 => self.unknown = None,
             17 => self.listening = None,
-            _ => self.class.clear(),
+            18 => self.class.clear(),
+            19 => self.segment = None,
+            _ => self.register = None,
         }
     }
 }
@@ -265,6 +300,19 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    /// Pokaż tylko hosty z danego segmentu (z widoku Strefy).
+    pub fn only_segment(&mut self, id: Uuid, name: String) {
+        self.active.segment = Some((id, name));
+    }
+    /// Pokaż hosty z brakami w rejestrze zasobów (z podsumowania przeglądu).
+    pub fn only_missing_register(&mut self) {
+        self.active.register = Some(true);
+    }
+    pub fn set_required(&mut self, fields: &[String]) {
+        if self.active.required != fields {
+            self.active.required = fields.to_vec();
+        }
+    }
     pub fn clear(&mut self) {
         self.active = Conditions::default();
         self.selected.clear();
@@ -366,9 +414,13 @@ pub(super) struct Row {
     services: BTreeSet<String>,
     ot: bool,
     unknown: bool,
+    pub segment: Uuid,
     pub h: Host,
     pub address: Option<IpAddr>,
-    pub fields: [String; 10],
+    /// 0 stan, 1 IP, 2 MAC, 3 producent, 4 rodzaj, 5 nazwa, 6 usługi, 7 model, 8 widziany,
+    /// 9 firmware, 10 system, 11 VLAN, 12 czas odpowiedzi, 13 krytyczność, 14 właściciel,
+    /// 15 koniec wsparcia, 16 segment, 17 liczba ustaleń (16 i 17 uzupełnia `App::refresh`).
+    pub fields: [String; FIELDS],
     pub search: String,
     export: Vec<String>,
     pub change: usize,
@@ -443,6 +495,21 @@ pub(super) fn rows(r: &Review, d: &Changes) -> Vec<Row> {
             shown(h, e, Model),
             last,
             shown(h, e, Firmware),
+            shown(h, e, Os),
+            values(e, ObservationKey::Vlan),
+            e.values(ObservationKey::Rtt)
+                .next()
+                .map(|v| format!("{v} ms"))
+                .unwrap_or_default(),
+            if h.asset.criticality == crate::model::Criticality::None {
+                String::new()
+            } else {
+                h.asset.criticality.label().to_owned()
+            },
+            h.asset.owner.clone(),
+            h.asset.eol.clone(),
+            String::new(),
+            String::new(),
         ];
         let source = if h.label.is_empty() {
             e.observations
@@ -522,6 +589,7 @@ pub(super) fn rows(r: &Review, d: &Changes) -> Vec<Row> {
             ot,
             unknown,
             export,
+            segment: crate::visits::host_segment(r, h.id),
             h: h.clone(),
             address: ips.first().copied(),
             ips,
@@ -564,13 +632,28 @@ pub(super) fn source_label(s: crate::model::Source) -> &'static str {
     }
 }
 
-const COLUMNS: [(&str, usize, f32); 5] = [
+pub(super) const FIELDS: usize = 18;
+
+/// Kolumny do wyboru: tytuł, pole wiersza, domyślna szerokość. Pierwsze pięć to układ domyślny.
+pub(super) const CATALOG: [(&str, usize, f32); 15] = [
     ("IP", 1, 150.),
     ("MAC", 2, 150.),
     ("Nazwa", 5, 150.),
     ("Producent", 3, 130.),
     ("Model", 7, 130.),
+    ("Segment", 16, 130.),
+    ("VLAN", 11, 90.),
+    ("System", 10, 130.),
+    ("Czas odp.", 12, 90.),
+    ("Ustalenia", 17, 90.),
+    ("Krytyczność", 13, 110.),
+    ("Właściciel", 14, 130.),
+    ("Koniec wsparcia", 15, 120.),
+    ("Widziany", 8, 100.),
+    ("Rodzaj", 4, 120.),
 ];
+
+const DEFAULT_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
 
 /// Najmniejsza szerokość kolumny listy hostów.
 pub(super) const MIN_COLUMN: f32 = 72.;
@@ -611,6 +694,8 @@ pub(super) fn fit_columns(widths: [f32; 5], avail: f32) -> [f32; 5] {
 
 pub(super) struct TableState {
     pub widths: [f32; 5],
+    /// Wybrane kolumny (indeksy w `CATALOG`), zapisywane w ustawieniach jako `columns3`.
+    pub columns: [usize; 5],
     pub selected: Option<Uuid>,
     pub panel: bool,
     pub tab: usize,
@@ -622,7 +707,8 @@ pub(super) struct TableState {
 impl Default for TableState {
     fn default() -> Self {
         Self {
-            widths: COLUMNS.map(|c| c.2),
+            widths: DEFAULT_COLUMNS.map(|c| CATALOG[c].2),
+            columns: DEFAULT_COLUMNS,
             selected: None,
             panel: false,
             tab: 0,
@@ -645,8 +731,31 @@ impl TableState {
         self.panel = true;
         self.focus = Some(id);
     }
+    pub fn column(&self, slot: usize) -> (&'static str, usize, f32) {
+        CATALOG[self.columns[slot].min(CATALOG.len() - 1)]
+    }
+
+    /// Ustawia kolumnę w miejscu `slot`; gdy była już widoczna gdzie indziej, zamienia miejsca.
+    pub fn set_column(&mut self, slot: usize, column: usize) {
+        if column >= CATALOG.len() || slot >= self.columns.len() {
+            return;
+        }
+        if let Some(other) = self.columns.iter().position(|c| *c == column) {
+            self.columns.swap(slot, other);
+            self.widths.swap(slot, other);
+        } else {
+            self.columns[slot] = column;
+            self.widths[slot] = CATALOG[column].2;
+        }
+    }
+
+    pub fn reset_columns(&mut self) {
+        self.columns = DEFAULT_COLUMNS;
+        self.widths = DEFAULT_COLUMNS.map(|c| CATALOG[c].2);
+    }
+
     pub fn sort(&self, rows: &mut [Row]) {
-        let field = COLUMNS[self.order].1;
+        let field = self.column(self.order).1;
         match field {
             1 => rows.sort_by_key(|r| (r.address, r.h.id)),
             _ => rows.sort_by_cached_key(|r| (r.fields[field].to_lowercase(), r.address, r.h.id)),
@@ -662,7 +771,8 @@ impl TableState {
         ui.painter().rect_filled(rect, 6., p.raised);
         let mut x = rect.left();
         let mut changed = false;
-        for (i, (title, _, _)) in COLUMNS.iter().enumerate() {
+        for i in 0..self.columns.len() {
+            let title = self.column(i).0;
             let area = egui::Rect::from_min_size(
                 egui::pos2(x, rect.top()),
                 vec2(widths[i], rect.height()),
@@ -680,6 +790,22 @@ impl TableState {
                 self.order = i;
                 changed = true;
             }
+            sort.context_menu(|ui| {
+                ui.label(Text::new("Kolumna").font(bold(12.)));
+                for (c, (name, _, _)) in CATALOG.iter().enumerate() {
+                    if ui.selectable_label(self.columns[i] == c, *name).clicked() {
+                        self.set_column(i, c);
+                        changed = true;
+                        ui.close();
+                    }
+                }
+                ui.separator();
+                if ui.button("Przywróć domyślne kolumny").clicked() {
+                    self.reset_columns();
+                    changed = true;
+                    ui.close();
+                }
+            });
             let arrow = if self.order != i {
                 ""
             } else if self.descending {
@@ -690,11 +816,11 @@ impl TableState {
             cell(
                 ui,
                 area,
-                &format!("{title}{arrow}"),
+                &format!("{}{arrow}", crate::i18n::tr(title)),
                 bold(13.),
                 if self.order == i { p.accent2 } else { p.text },
             );
-            if i + 1 == COLUMNS.len() {
+            if i + 1 == self.columns.len() {
                 continue;
             }
             let handle =
@@ -720,7 +846,7 @@ impl TableState {
             } else if grip.double_clicked()
                 || grip.has_focus() && ui.input(|i| i.key_pressed(Key::Enter))
             {
-                self.widths = COLUMNS.map(|c| c.2);
+                self.widths = self.columns.map(|c| CATALOG[c].2);
             } else if grip.dragged() {
                 // Kolumna rośnie kosztem sąsiedniej, więc tabela nie wychodzi poza okno.
                 let d = grip
@@ -744,6 +870,8 @@ struct CardActions {
     full: Option<IpAddr>,
 
     map: Option<Uuid>,
+    /// Klucz ustalenia do otwarcia w audycie przeglądu (C1).
+    audit: Option<String>,
 }
 
 fn port_groups<'a>(
@@ -871,6 +999,13 @@ impl App {
     /// Widok „Sieć”: lista hostów połączona z podsieciami (L3) i połączeniami przełączników (L2).
     pub(super) fn network(&mut self, ui: &mut Ui) {
         let p = self.p;
+        let required = self
+            .project
+            .template
+            .as_ref()
+            .map(|t| t.required_asset_fields.clone())
+            .unwrap_or_default();
+        self.filters.set_required(&required);
         let width = ui.available_width();
 
         ui.horizontal(|ui| {
@@ -878,8 +1013,12 @@ impl App {
                 &p,
                 ui,
                 &mut self.view,
-                &[(View::L3, "Lista hostów"), (View::L2, "Mapa")],
-                if width < 440. { 184. } else { 222. },
+                &[
+                    (View::L3, "Lista hostów"),
+                    (View::L2, "Mapa"),
+                    (View::Zones, "Strefy"),
+                ],
+                if width < 440. { 260. } else { 320. },
             );
 
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
@@ -928,11 +1067,16 @@ impl App {
             self.filters(ui);
             ui.add_space(10.);
         }
-        if self.view == View::L3 {
-            self.table(ui);
-        } else {
-            self.filters.panel = false;
-            self.l2(ui);
+        match self.view {
+            View::L3 => self.table(ui),
+            View::L2 => {
+                self.filters.panel = false;
+                self.l2(ui);
+            }
+            View::Zones => {
+                self.filters.panel = false;
+                self.zones_view(ui);
+            }
         }
     }
 
@@ -1053,6 +1197,14 @@ impl App {
                         for (field, label) in f.empty.iter_mut().zip(EMPTY_FIELDS) {
                             option(&p, ui, label, field, "Puste", "Wypełnione");
                         }
+                        option(
+                            &p,
+                            ui,
+                            "Rejestr zasobów",
+                            &mut f.register,
+                            "Braki",
+                            "Kompletny",
+                        );
                     });
                 };
                 if wide {
@@ -1305,6 +1457,7 @@ impl App {
         let p = self.p;
         let avail = ui.available_width();
         let widths = fit_columns(self.table_state.widths, (avail - 1.).max(710.));
+        let columns = self.table_state.columns;
         let mut clicked = None;
         let width = widths.iter().sum::<f32>();
         let height = (ui.available_height() - 38. - if width > avail { 8. } else { 0. }).max(60.);
@@ -1363,7 +1516,8 @@ impl App {
                                     Stroke::new(1., p.border),
                                 );
                                 let mut x = rect.left();
-                                for (j, (_, field, _)) in COLUMNS.iter().copied().enumerate() {
+                                for j in 0..columns.len() {
+                                    let field = CATALOG[columns[j].min(CATALOG.len() - 1)].1;
                                     let mut area = egui::Rect::from_min_size(
                                         egui::pos2(x, rect.top()),
                                         vec2(widths[j], 38.),
@@ -1436,13 +1590,21 @@ impl App {
         {
             let mut host = self.host_edits.get(&id).unwrap_or(&row.h).clone();
             let wires = self.map_wires();
+            let findings: Vec<crate::findings::Finding> = if actions.tab == 5 {
+                self.findings_of(self.current)
+                    .into_iter()
+                    .filter(|f| f.host == id)
+                    .collect()
+            } else {
+                Vec::new()
+            };
             let mut details = ui.new_child(
                 egui::UiBuilder::new()
                     .id_salt(("host-card", id))
                     .max_rect(card),
             );
             details.shrink_clip_rect(card);
-            if self.detail(&mut details, &mut host, &mut actions, &wires) {
+            if self.detail(&mut details, &mut host, &mut actions, &wires, &findings) {
                 changed = Some(host);
             }
         } else {
@@ -1461,10 +1623,22 @@ impl App {
             self.apply_host(&h);
         }
         let CardActions {
-            save, full, map, ..
+            save,
+            full,
+            map,
+            audit,
+            ..
         } = actions;
         if let Some(id) = map {
             self.show_on_map(id);
+        }
+        if let Some(key) = audit {
+            self.jump(2);
+            self.workspace.reports = false;
+            self.workspace.review_tab = super::audit::ReviewTab::Findings;
+            self.audit.only = None;
+            self.audit.resolved = true;
+            self.audit.open = Some(key);
         }
         if save {
             self.action(Self::save_host_edits);
@@ -1485,6 +1659,7 @@ impl App {
         h: &mut Host,
         actions: &mut CardActions,
         wires: &[super::map::Wire],
+        findings: &[crate::findings::Finding],
     ) -> bool {
         let p = self.p;
         let id = h.id;
@@ -1599,6 +1774,7 @@ impl App {
                 (4, "Więcej"),
                 (1, "Porty"),
                 (2, "Łącza"),
+                (5, "Ustalenia"),
                 (3, "Historia"),
             ],
             width,
@@ -1668,6 +1844,34 @@ impl App {
                         edited |= field(ui,"Producent",&mut h.vendor,values(ev,Vendor));
                         edited |= field(ui,"Model",&mut h.model,values(ev,Model));
                         edited |= field(ui,"Firmware",&mut h.firmware,values(ev,Firmware));
+                        ui.separator();
+                        ui.label(Text::new("Rejestr aktywów").size(12.5).color(p.muted));
+                        edited |= field(ui,"Właściciel",&mut h.asset.owner,String::new());
+                        ui.horizontal(|ui| {
+                            Self::host_field_label(ui, p, "Krytyczność", 104.);
+                            let old = h.asset.criticality;
+                            egui::ComboBox::from_id_salt(("criticality", h.id))
+                                .width(ui.available_width())
+                                .selected_text(old.label())
+                                .show_ui(ui, |ui| {
+                                    for c in crate::model::Criticality::ALL {
+                                        ui.selectable_value(&mut h.asset.criticality, c, c.label());
+                                    }
+                                });
+                            edited |= old != h.asset.criticality;
+                        });
+                        edited |= field(ui,"Funkcja",&mut h.asset.function,String::new());
+                        edited |= field(ui,"Koniec wsparcia",&mut h.asset.eol,"RRRR-MM-DD".into());
+                        edited |= field(ui,"Nr inwentarzowy",&mut h.asset.asset_id,String::new());
+                        ui.horizontal(|ui| {
+                            Self::host_field_label(ui, p, "Weryfikacja", 104.);
+                            let text = h.asset.verified.map_or("nie zweryfikowano".to_owned(), local);
+                            ui.label(Text::new(text).size(13.).color(p.muted));
+                            if ui.add(ghost(&p, "Zweryfikowano dziś")).clicked() {
+                                h.asset.verified = Some(crate::domain::now());
+                                edited = true;
+                            }
+                        });
                     }else{
                         for key in [Serial,Os,Protocol,Vlan,Segment,Prefix,Gateway,RoutedVia,Egress]{
                             edited |= observation(ui,h,key);
@@ -1762,6 +1966,41 @@ impl App {
                                 .color(p.muted),
                             );
                         });
+                    }
+                }
+                5 => {
+                    if findings.is_empty() {
+                        ui.label(
+                            Text::new("Brak ustaleń dla tego hosta w bieżącym przeglądzie.")
+                                .size(13.)
+                                .color(p.muted),
+                        );
+                    }
+                    for f in findings {
+                        let key = f.key();
+                        let decision = self.project.decisions.get(&key);
+                        ui.horizontal_wrapped(|ui| {
+                            theme::pill(
+                                ui,
+                                f.severity.label(),
+                                p.bg,
+                                super::audit::color(&p, f.severity),
+                            );
+                            ui.label(Text::new(&f.title).font(bold(13.)));
+                            if let Some((proto, n)) = &f.port {
+                                ui.label(
+                                    Text::new(format!("{n}/{proto}")).size(12.).color(p.muted),
+                                );
+                            }
+                            if decision.is_some() {
+                                theme::pill(ui, "rozstrzygnięte", p.text, p.raised);
+                            }
+                        });
+                        ui.label(Text::new(&f.evidence).size(12.).color(p.muted));
+                        if ui.add(ghost(&p, "Otwórz w audycie")).clicked() {
+                            actions.audit = Some(key);
+                        }
+                        ui.separator();
                     }
                 }
                 _ => {
@@ -1953,6 +2192,70 @@ mod tests {
         click(&mut a, egui::pos2(100., 870.));
         assert!(!a.filters.panel);
         assert_eq!(a.filters.active.ports, "80");
+    }
+
+    #[test]
+    fn columns_can_be_chosen_swapped_reset_and_persist() -> Result<()> {
+        let mut a = App::default();
+        a.show_sample()?;
+        let segment = CATALOG.iter().position(|c| c.0 == "Segment").unwrap();
+        a.table_state.set_column(4, segment);
+        assert_eq!(a.table_state.column(4).0, "Segment");
+        // Kolumna już widoczna zamienia się miejscami zamiast się dublować.
+        a.table_state.set_column(0, segment);
+        assert_eq!(a.table_state.column(0).0, "Segment");
+        assert_eq!(a.table_state.column(4).0, "IP");
+        a.refresh();
+        assert!(a.rows.iter().all(|r| !r.fields[16].is_empty()));
+        let mut b = App::default();
+        b.restore_prefs(&a.prefs_json());
+        assert_eq!(b.table_state.columns, a.table_state.columns);
+        b.restore_prefs(r#"{"columns3":[0,0,1,2,3]}"#);
+        b.table_state.reset_columns();
+        assert_eq!(b.table_state.columns, DEFAULT_COLUMNS);
+        for order in 0..5 {
+            a.table_state.order = order;
+            a.table_state.sort(&mut a.rows);
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn register_filter_follows_template_fields() -> Result<()> {
+        let mut app = App::default();
+        app.show_sample()?;
+        let all = app.rows.len();
+        app.filters.only_missing_register();
+        assert_eq!(app.visible().len(), all, "nikt nie ma właściciela");
+        let id = app.rows[0].h.id;
+        app.rows[0].h.asset.owner = "Utrzymanie ruchu".into();
+        app.rows[0].h.asset.criticality = crate::model::Criticality::High;
+        assert!(!app.visible().iter().any(|&i| app.rows[i].h.id == id));
+        app.filters.set_required(&["eol".to_owned()]);
+        assert_eq!(app.visible().len(), all, "brak daty końca wsparcia");
+        Ok(())
+    }
+
+    #[test]
+    fn segment_filter_keeps_only_hosts_of_that_segment() -> Result<()> {
+        let mut a = App::default();
+        a.show_sample()?;
+        let all = a.visible().len();
+        assert!(all > 1);
+        let other = Uuid::new_v4();
+        a.rows[0].segment = other;
+        a.filters.only_segment(other, "Biuro".into());
+        assert_eq!(a.visible(), vec![0]);
+        assert!(
+            a.filters
+                .active
+                .tags()
+                .iter()
+                .any(|(_, t)| t == "Segment: Biuro")
+        );
+        a.filters.active.remove(19);
+        assert_eq!(a.visible().len(), all);
+        Ok(())
     }
 
     #[test]
@@ -2238,7 +2541,7 @@ mod tests {
         }
         assert_eq!(fit_columns(a.table_state.widths, 300.), [MIN_COLUMN; 5]);
         assert_eq!(
-            COLUMNS.map(|c| c.0),
+            DEFAULT_COLUMNS.map(|c| CATALOG[c].0),
             ["IP", "MAC", "Nazwa", "Producent", "Model"]
         );
         Ok(())

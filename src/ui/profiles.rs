@@ -13,6 +13,8 @@ pub(super) enum Dialog {
     SaveAs(String),
     Rename(String),
     Delete,
+    /// Nazwa nowego szablonu z bieżącego projektu (E1).
+    SaveTemplate(String),
 }
 
 #[derive(Default)]
@@ -407,11 +409,13 @@ impl App {
         egui::Modal::new(egui::Id::unique("profile-dialog")).show(ctx, |ui| {
             ui.set_width(380.);
             match dialog.clone() {
-                Dialog::SaveAs(mut name) | Dialog::Rename(mut name) => {
-                    let title = if matches!(dialog, Dialog::SaveAs(_)) {
-                        "Zapisz profil jako"
-                    } else {
-                        "Zmień nazwę profilu"
+                Dialog::SaveAs(mut name)
+                | Dialog::Rename(mut name)
+                | Dialog::SaveTemplate(mut name) => {
+                    let title = match dialog {
+                        Dialog::SaveAs(_) => "Zapisz profil jako",
+                        Dialog::SaveTemplate(_) => "Zapisz projekt jako szablon",
+                        _ => "Zmień nazwę profilu",
                     };
                     ui.label(Text::new(title).font(bold(16.)));
                     let r = ui.add(
@@ -422,12 +426,22 @@ impl App {
                             .desired_width(360.)
                             .hint_text("np. Farma PV – falowniki"),
                     );
+                    if matches!(dialog, Dialog::SaveTemplate(_)) {
+                        theme::caption(
+                            &p,
+                            ui,
+                            "Segmenty, profil i test separacji. Hasła i community nie trafiają do szablonu.",
+                        );
+                    }
                     r.request_focus();
                     let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
                     ui.horizontal(|ui| {
                         if ui.add(primary(&p, "Zapisz")).clicked() || enter {
                             match dialog {
                                 Dialog::SaveAs(_) => self.action(|s| s.save_profile_as(&name)),
+                                Dialog::SaveTemplate(_) => {
+                                    self.action(|s| s.save_project_template(&name));
+                                }
                                 _ => self.action(|s| s.rename_profile(&name)),
                             }
                             result = Some(None);
@@ -441,6 +455,7 @@ impl App {
                     if result.is_none() {
                         result = Some(Some(match dialog {
                             Dialog::SaveAs(_) => Dialog::SaveAs(name),
+                            Dialog::SaveTemplate(_) => Dialog::SaveTemplate(name),
                             _ => Dialog::Rename(name),
                         }));
                     }

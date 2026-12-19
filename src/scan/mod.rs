@@ -16,6 +16,7 @@ pub mod profiles;
 pub mod rate;
 pub mod route;
 pub mod runner;
+pub mod separation;
 pub mod service;
 pub mod snmp_access;
 pub mod snmp_walk;

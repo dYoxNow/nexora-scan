@@ -77,3 +77,9 @@ crimson	OT	Red Lion Crimson	tcp	789	port	port	ot	Red Lion	-
 hart-ip	OT	HART-IP	tcp	5094	port	port	ot	-	-
 dlms	OT	DLMS/COSEM	tcp	4059	port	port	ot	-	-
 melsec	OT	MELSEC	tcp	5006,5007	port	port	ot	Mitsubishi Electric	-
+teamviewer	IT	TeamViewer	tcp	5938	port	port	-	-	-
+anydesk	IT	AnyDesk	tcp	7070	port	port	-	-	-
+rustdesk	IT	RustDesk	tcp	21115-21119	port	port	-	-	-
+splashtop	IT	Splashtop	tcp	6783	port	port	-	-	-
+screenconnect	IT	ScreenConnect	tcp	8040-8041	port	port	-	-	-
+supremo	IT	Supremo	tcp	5650	port	port	-	-	-

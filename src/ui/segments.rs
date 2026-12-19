@@ -10,6 +10,14 @@ const VISIT_IDLE: i64 = 24 * 3600;
 
 #[derive(Default)]
 pub(super) struct SegmentState {
+    /// Potwierdzenie zgody właściciela sieci (D3): okno, stan w sesji i numer zlecenia.
+    pub consent_dialog: bool,
+    pub consent_given: bool,
+    pub consent_at: Option<i64>,
+    pub order_no: String,
+    /// Segmenty planowane przez wybrany szablon dla nowej wizyty.
+    pub planned: Vec<Uuid>,
+    pub template_id: Option<String>,
     /// Segment wybrany ręcznie; `None` oznacza propozycję.
     pub pick: Option<Uuid>,
     pub proposal: Option<Proposal>,
@@ -113,12 +121,27 @@ impl App {
                     self.segment.visit_name.trim().to_owned()
                 };
                 let mut v = Visit::new(name, self.segment.purpose, started);
+                v.planned_segments = std::mem::take(&mut self.segment.planned);
+                v.template_id = self.segment.template_id.take();
                 v.meta.operator.clone_from(&self.operator);
                 visits.push(v);
                 visits.len() - 1
             }
         };
         let v = &mut visits[i];
+        if self.segment.consent_given && !v.meta.consent {
+            v.meta.consent = true;
+            v.meta.consent_at = self.segment.consent_at;
+        }
+        if v.meta.order_no.is_empty() {
+            v.meta.order_no = self.segment.order_no.trim().to_owned();
+        }
+        if v.meta.app_version.is_empty() {
+            v.meta.app_version = env!("CARGO_PKG_VERSION").to_owned();
+        }
+        if v.meta.client.is_empty() {
+            v.meta.client.clone_from(&self.project.site);
+        }
         v.scans.push(scan);
         if !v.planned_segments.is_empty() && !v.planned_segments.contains(&segment) {
             v.planned_segments.push(segment);
@@ -131,13 +154,149 @@ impl App {
         self.segment.resume = false;
     }
 
+    /// Czy przed skanem trzeba zapytać o zgodę właściciela sieci (raz na wizytę).
+    pub(super) fn consent_needed(&self) -> bool {
+        !self.segment.consent_given && !self.open_visit().is_some_and(|v| v.meta.consent)
+    }
+
+    /// Okno potwierdzenia zgody. Po zatwierdzeniu skan rusza bez dalszych pytań.
+    pub(super) fn consent_window(&mut self, ctx: &egui::Context) {
+        if !self.segment.consent_dialog {
+            return;
+        }
+        let p = self.p;
+        let mut accept = false;
+        let mut cancel = false;
+        egui::Modal::new(egui::Id::unique("consent-dialog")).show(ctx, |ui| {
+            ui.set_width(420.);
+            ui.label(Text::new("Zgoda na badanie sieci").font(bold(17.)));
+            ui.add_space(6.);
+            ui.label(
+                Text::new(
+                    "Skan wysyła pakiety do urządzeń w badanej sieci. Wykonuj go tylko za zgodą właściciela sieci.",
+                )
+                .size(13.)
+                .color(p.muted),
+            );
+            ui.add_space(8.);
+            ui.checkbox(
+                &mut self.segment.consent_given,
+                "Mam zgodę właściciela sieci na to badanie",
+            );
+            ui.horizontal(|ui| {
+                ui.label(Text::new("Numer zlecenia").size(13.).color(p.muted));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.segment.order_no)
+                        .min_size(vec2(0., theme::FIELD_H))
+                        .margin(Margin::ZERO)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .desired_width(ui.available_width())
+                        .hint_text("opcjonalnie"),
+                );
+            });
+            ui.add_space(8.);
+            ui.horizontal(|ui| {
+                if ui
+                    .add_enabled(self.segment.consent_given, primary(&p, "Skanuj"))
+                    .clicked()
+                {
+                    accept = true;
+                }
+                if ui.add(ghost(&p, "Anuluj")).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if cancel {
+            self.segment.consent_dialog = false;
+            self.segment.consent_given = false;
+        }
+        if accept {
+            self.segment.consent_dialog = false;
+            self.segment.consent_at = Some(crate::domain::now());
+            self.action(Self::start_scan);
+        }
+    }
+
     pub(super) fn open_visit(&self) -> Option<&Visit> {
         visits::current_open(&self.project.visits).map(|i| &self.project.visits[i])
+    }
+
+    /// Ostatni przerwany skan bieżącej wizyty, którego segment nie ma późniejszego pełnego skanu.
+    pub(super) fn resumable(&self) -> Option<Uuid> {
+        let v = self
+            .open_visit()
+            .or_else(|| self.project.visit_at(self.current))?;
+        let segment_of = |id: &Uuid| {
+            self.project
+                .scan_segments
+                .get(id)
+                .copied()
+                .unwrap_or(seg::MAIN)
+        };
+        let parts: Vec<&crate::classify::Review> = v
+            .scans
+            .iter()
+            .filter_map(|id| self.project.scans.iter().find(|r| r.scan.id == *id))
+            .collect();
+        parts
+            .iter()
+            .filter(|r| {
+                matches!(
+                    r.scan.status,
+                    crate::model::ScanStatus::Stopped | crate::model::ScanStatus::Interrupted
+                ) && !parts.iter().any(|o| {
+                    o.scan.status == crate::model::ScanStatus::Complete
+                        && o.scan.started > r.scan.started
+                        && segment_of(&o.scan.id) == segment_of(&r.scan.id)
+                })
+            })
+            .max_by_key(|r| r.scan.started)
+            .map(|r| r.scan.id)
+    }
+
+    /// Wznów (E4): ten sam segment i wizyta, cele to hosty bez zbadanych portów.
+    pub(super) fn resume_scan(&mut self) -> Result<()> {
+        let id = self
+            .resumable()
+            .context("Brak przerwanego skanu do wznowienia.")?;
+        let review = self
+            .project
+            .scans
+            .iter()
+            .find(|r| r.scan.id == id)
+            .context("Brak przerwanego skanu do wznowienia.")?;
+        let targets = visits::resume_targets(review);
+        ensure!(
+            !targets.is_empty(),
+            "Przerwany skan nie ma celów do wznowienia."
+        );
+        let segment = self
+            .project
+            .scan_segments
+            .get(&id)
+            .copied()
+            .unwrap_or(seg::MAIN);
+        self.segment.pick = Some(segment);
+        self.segment.resume = true;
+        self.span = false;
+        self.range = targets.join(", ");
+        self.wizard.active = false;
+        self.term
+            .push(super::scan::Tone::Info, format!("nexora-scan resume {id}"));
+        self.message = format!(
+            "Wznowienie: {} cel(ów) w segmencie {}. Naciśnij F5.",
+            targets.len(),
+            seg::name_of(&self.project.segments, segment)
+        );
+        self.jump(0);
+        Ok(())
     }
 
     /// Po skanie: odśwież karty i zaproponuj segment dla nowego podłączenia.
     pub(super) fn next_segment(&mut self) -> Result<()> {
         self.load_cards()?;
+        self.wizard.start(1);
         self.segment.pick = None;
         self.segment.proposed_for = None;
         self.segment.attachment.clear();
@@ -266,7 +425,7 @@ impl App {
                     *m.entry(*s).or_default() += 1;
                     m
                 });
-        egui::Window::new(Text::new("Segmenty projektu").font(bold(17.)))
+        egui::Window::new(Text::new(crate::i18n::tr("Segmenty projektu")).font(bold(17.)))
             .open(&mut open)
             .collapsible(false)
             .resizable(true)

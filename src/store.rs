@@ -224,6 +224,7 @@ impl Store {
                     h.firmware = text("firmware");
                     h.category = serde_json::from_value(v["category"].clone()).unwrap_or_default();
                     h.details = serde_json::from_value(v["details"].clone()).unwrap_or_default();
+                    h.asset = serde_json::from_value(v["asset"].clone()).unwrap_or_default();
                 }
             }
             Ok(hosts)
@@ -534,11 +535,12 @@ pub(crate) fn save_manual(db: &Connection, hosts: &[Host]) -> Result<()> {
             && h.firmware.is_empty()
             && h.category == crate::model::Kind::Other
             && h.details.is_empty()
+            && h.asset.is_empty()
         {
             db.execute("DELETE FROM meta WHERE key=?1", params![key])?;
         } else {
             let value = serde_json::json!({
-                "vendor": h.vendor, "model": h.model, "firmware": h.firmware, "category":h.category, "details":h.details,
+                "vendor": h.vendor, "model": h.model, "firmware": h.firmware, "category":h.category, "details":h.details, "asset":h.asset,
             })
             .to_string();
             db.execute(

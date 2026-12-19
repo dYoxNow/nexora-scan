@@ -244,15 +244,30 @@ impl Project {
         let versions = db.baselines()?;
         let segments = crate::segments::parse(db.meta(crate::segments::META)?.as_deref());
         let visits = crate::visits::parse(db.meta(crate::visits::META)?.as_deref());
+        let decisions = db
+            .meta_prefix("finding.")?
+            .into_iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.strip_prefix("finding.")?.to_owned(),
+                    serde_json::from_str(&v).ok()?,
+                ))
+            })
+            .collect();
+        let actions = crate::actions::Actions::parse(db.meta(crate::actions::META)?.as_deref());
+        let template = crate::templates::project_copy(db.meta(crate::templates::META)?.as_deref());
         let mut project = Self {
             site,
             path,
+            decisions,
+            actions,
             db: Some(db),
             scans,
             versions,
             segments,
             visits,
             scan_segments,
+            template,
             ..Default::default()
         };
         project.rebuild();
@@ -316,6 +331,9 @@ impl Project {
             &crate::segments::to_json(&self.segments),
         )?;
         db.set_meta(crate::visits::META, &crate::visits::to_json(&self.visits))?;
+        if let Some(t) = &self.template {
+            db.set_meta(crate::templates::META, &t.to_json()?)?;
+        }
         for (scan, segment) in &self.scan_segments {
             if *segment != crate::segments::MAIN {
                 let key = crate::segments::scan_key(*scan);
@@ -441,6 +459,7 @@ impl App {
         }
         self.map = Map::from_review(now);
         self.rows.extend(hosts::rows(now, &self.delta));
+        self.fill_audit_columns();
         self.table_state.sort(&mut self.rows);
     }
 
@@ -488,6 +507,7 @@ impl App {
         }
         self.replace(Project::read(db.protect(&path, password)?, path)?);
         self.legacy = None;
+        self.wizard.start(0);
         Ok(())
     }
 

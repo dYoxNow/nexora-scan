@@ -639,11 +639,11 @@ pub fn change_section(title: &str, d: &Changes, names: &BTreeMap<Uuid, String>) 
     rows
 }
 
-const INK: [u8; 3] = [24, 24, 28];
-const MUTED: [u8; 3] = [112, 112, 120];
-const ACCENT: [u8; 3] = [214, 36, 42];
+pub(crate) const INK: [u8; 3] = [24, 24, 28];
+pub(crate) const MUTED: [u8; 3] = [112, 112, 120];
+pub(crate) const ACCENT: [u8; 3] = [214, 36, 42];
 const CARD: [u8; 3] = [245, 245, 247];
-const RULE: [u8; 3] = [222, 222, 228];
+pub(crate) const RULE: [u8; 3] = [222, 222, 228];
 const MARGIN: f32 = 34.;
 const GAP: f32 = 8.;
 const TOP: f32 = 72.;
