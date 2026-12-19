@@ -1088,6 +1088,9 @@ impl App {
         if let Ok(rows) = crate::system::neighbors(card.luid) {
             let at = now();
             for (ip, mac) in rows {
+                if let (IpAddr::V6(_), Some(mac)) = (ip, mac) {
+                    recorder.v6_macs.insert(ip, mac);
+                }
                 let inside = match ip {
                     IpAddr::V4(v4) => prefixes.iter().any(|n| n.contains(&v4)),
                     IpAddr::V6(_) => false,
