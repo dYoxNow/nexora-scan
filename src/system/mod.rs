@@ -105,6 +105,42 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     path.filter(|p| p.is_absolute())
 }
 
+/// Czy proces działa z podniesionym tokenem (administrator). Tylko raport: program niczego
+/// nie wymaga ani nie podnosi. `None`, gdy nie udało się odczytać tokenu.
+pub fn is_elevated() -> Option<bool> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut token = ptr::null_mut();
+    // SAFETY: the pseudo-handle of the current process is valid, `token` receives a real handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0u32;
+    // SAFETY: the buffer is a TOKEN_ELEVATION of the stated size; the token is closed below.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    (ok != 0).then_some(info.TokenIsElevated != 0)
+}
+
+/// Czy język interfejsu Windows użytkownika jest polski (główny identyfikator 0x15).
+pub fn ui_language_is_polish() -> bool {
+    // SAFETY: bez argumentów, zwraca identyfikator języka.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    id & 0x3ff == 0x15
+}
+
 pub fn utc_offset_seconds() -> i32 {
     use windows_sys::Win32::System::Time::{GetTimeZoneInformation, TIME_ZONE_INFORMATION};
     let mut info: TIME_ZONE_INFORMATION = unsafe { std::mem::zeroed() };

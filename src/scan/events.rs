@@ -188,6 +188,8 @@ pub struct Recorder {
     pub warnings: Vec<(Option<IpAddr>, Warning)>,
     /// Inne adresacje widoczne w segmencie: adres i źródło (mDNS, ARP przełącznika…).
     pub foreign: BTreeMap<IpAddr, &'static str>,
+    /// MAC sąsiadów IPv6 z tablicy systemu (B8), do połączenia z hostami IPv4.
+    pub v6_macs: BTreeMap<IpAddr, Mac>,
 }
 
 impl Recorder {
@@ -198,6 +200,7 @@ impl Recorder {
             switches: crate::domain::Register::default(),
             warnings: Vec::new(),
             foreign: BTreeMap::new(),
+            v6_macs: BTreeMap::new(),
         }
     }
 
@@ -462,7 +465,128 @@ impl Recorder {
         }
     }
 
-    pub fn finish(self) -> (Scan, Vec<Host>) {
+    pub fn finish(mut self) -> (Scan, Vec<Host>) {
+        self.merge_ipv6_by_mac();
         (self.scan, self.hosts.into_values().collect())
+    }
+
+    /// Sąsiad IPv6 z tym samym MAC co host IPv4 to ten sam host (B8): jego obserwacje,
+    /// usługi i łącza przechodzą do hosta IPv4, a lista hostów ma jeden wiersz z oboma adresami.
+    fn merge_ipv6_by_mac(&mut self) {
+        let mac_of = |obs: &[Observation], id: Uuid| {
+            obs.iter()
+                .find(|o| o.host_id == id && o.key == ObservationKey::Mac)
+                .map(|o| o.value.to_ascii_lowercase())
+                .filter(|m| !m.is_empty())
+        };
+        let mut v4: BTreeMap<String, Uuid> = BTreeMap::new();
+        for (ip, host) in &self.hosts {
+            if ip.is_ipv4()
+                && let Some(mac) = mac_of(&self.scan.observations, host.id)
+            {
+                v4.entry(mac).or_insert(host.id);
+            }
+        }
+        let mut moved: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+        let mut gone = Vec::new();
+        for (ip, host) in &self.hosts {
+            if ip.is_ipv6()
+                && let Some(target) = mac_of(&self.scan.observations, host.id)
+                    .or_else(|| {
+                        self.v6_macs
+                            .get(ip)
+                            .map(|m| arp::format(m).to_ascii_lowercase())
+                    })
+                    .and_then(|mac| v4.get(&mac).copied())
+            {
+                moved.insert(host.id, target);
+                gone.push((*ip, host.last_seen));
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        for (ip, seen) in gone {
+            if let Some(h) = self.hosts.remove(&ip)
+                && let Some(target) = moved.get(&h.id)
+                && let Some(t) = self.hosts.values_mut().find(|t| t.id == *target)
+            {
+                t.last_seen = t.last_seen.max(seen);
+            }
+        }
+        let remap = |id: &mut Uuid| {
+            if let Some(t) = moved.get(id) {
+                *id = *t;
+            }
+        };
+        // MAC sąsiada IPv6 jest już zapisany przy hoście IPv4.
+        self.scan
+            .observations
+            .retain(|o| o.key != ObservationKey::Mac || !moved.contains_key(&o.host_id));
+        for o in &mut self.scan.observations {
+            remap(&mut o.host_id);
+        }
+        for svc in &mut self.scan.services {
+            remap(&mut svc.host_id);
+        }
+        for l in &mut self.scan.links {
+            remap(&mut l.a_host);
+            remap(&mut l.b_host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn up(ip: &str, mac: Option<Mac>) -> ScanEvent {
+        ScanEvent::HostUp {
+            ip: ip.parse().unwrap(),
+            mac,
+            via: Source::Windows,
+            ttl: None,
+            gateway: None,
+            rtt_ms: None,
+            attempts: None,
+            late: false,
+            at: 10,
+        }
+    }
+
+    #[test]
+    fn ipv6_neighbour_joins_the_ipv4_host_with_the_same_mac() {
+        let mac = [0, 0x1b, 0x1b, 1, 2, 3];
+        let mut r = Recorder::new(Scan::new(1, ScanStatus::Complete));
+        r.push(&up("192.0.2.10", Some(mac)));
+        r.push(&up("fe80::21b:1bff:fe01:203", Some(mac)));
+        r.push(&up("fe80::1", Some([0, 0x1b, 0x1b, 9, 9, 9])));
+        r.push(&up("192.0.2.11", None));
+        let other = [0, 0x1b, 0x1b, 4, 5, 6];
+        r.push(&up("192.0.2.12", Some(other)));
+        r.push(&up("2001:db8::12", None));
+        r.v6_macs.insert("2001:db8::12".parse().unwrap(), other);
+        let (scan, hosts) = r.finish();
+        assert_eq!(hosts.len(), 4, "IPv6 bez pary w IPv4 zostaje osobno");
+        let paired = Uuid::new_v5(&scan.id, b"192.0.2.12");
+        assert!(
+            scan.observations
+                .iter()
+                .any(|o| o.host_id == paired && o.value == "2001:db8::12")
+        );
+        let v4 = Uuid::new_v5(&scan.id, b"192.0.2.10");
+        let ips: Vec<&str> = scan
+            .observations
+            .iter()
+            .filter(|o| o.host_id == v4 && o.key == ObservationKey::Ip)
+            .map(|o| o.value.as_str())
+            .collect();
+        assert_eq!(ips, ["192.0.2.10", "fe80::21b:1bff:fe01:203"]);
+        let macs = scan
+            .observations
+            .iter()
+            .filter(|o| o.host_id == v4 && o.key == ObservationKey::Mac)
+            .count();
+        assert_eq!(macs, 1);
     }
 }

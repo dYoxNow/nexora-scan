@@ -31,7 +31,7 @@ impl Severity {
         }
     }
 
-    fn parse(text: &str) -> Option<Self> {
+    pub fn parse(text: &str) -> Option<Self> {
         Some(match text {
             "critical" => Severity::Critical,
             "high" => Severity::High,

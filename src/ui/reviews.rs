@@ -284,7 +284,7 @@ impl App {
                 );
                 if ui
                     .add_enabled(saved, theme::primary(&p, "ZIP + SHA-256"))
-                    .on_hover_text("Ustalenia, plan działań i rejestr zasobów. Raport zawiera dowody, nie stwierdza zgodności.")
+                    .on_hover_text("Raport PDF oraz ustalenia, plan działań, segmenty, separacja i rejestr zasobów w CSV i JSON. Raport dokumentuje stan, nie stwierdza zgodności.")
                     .clicked()
                 {
                     self.action(Self::make_review_report);
@@ -309,7 +309,8 @@ impl App {
         } else {
             self.workspace.review_tab
         };
-        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, 610.) {
+        let bar = ui.available_width().min(760.);
+        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, bar) {
             self.workspace.reports = tab == audit::ReviewTab::Reports;
             if !self.workspace.reports {
                 self.workspace.review_tab = tab;
@@ -326,6 +327,7 @@ impl App {
                         ui.set_width(rest - 2.);
                         self.comparison_fields(ui);
                         match tab {
+                            audit::ReviewTab::Summary => return self.summary_tab(ui),
                             audit::ReviewTab::Findings => return self.findings_tab(ui),
                             audit::ReviewTab::Actions => return self.actions_tab(ui),
                             audit::ReviewTab::Separation => return self.separation_tab(ui),
@@ -335,6 +337,8 @@ impl App {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.operator)
                                     .min_size(vec2(0., theme::FIELD_H))
+                                    .margin(egui::Margin::ZERO)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(ui.available_width())
                                     .hint_text("Wykonawca raportu"),
                             );

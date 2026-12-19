@@ -1,0 +1,28 @@
+{
+  "v": 1,
+  "id": "siec-domowa",
+  "name": "Sieć domowa",
+  "description": "Prosty przegląd sieci domowej: łagodne tempo, bez zapytań OT, krótki raport.",
+  "builtin": true,
+  "profile_id": "it",
+  "segments": [
+    {
+      "name": "Sieć domowa",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": true
+    }
+  ],
+  "separation_test": false,
+  "required_asset_fields": [],
+  "rule_overrides": {
+    "no_separation": "off",
+    "multi_segment": "off"
+  },
+  "report_sections": [
+    "ustalenia",
+    "plan"
+  ],
+  "extra_tcp_ports": []
+}

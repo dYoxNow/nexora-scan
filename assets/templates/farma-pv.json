@@ -1,0 +1,43 @@
+{
+  "v": 1,
+  "id": "farma-pv",
+  "name": "Farma PV",
+  "description": "Falowniki, rejestratory danych i router LTE. Porty SunSpec i Modbus.",
+  "builtin": true,
+  "profile_id": "ot",
+  "segments": [
+    {
+      "name": "Falowniki i rejestratory",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "Łączność LTE",
+      "kind": "routed",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    }
+  ],
+  "separation_test": false,
+  "required_asset_fields": [
+    "owner",
+    "function"
+  ],
+  "rule_overrides": {},
+  "report_sections": [
+    "ustalenia",
+    "plan",
+    "aktywa",
+    "separacja",
+    "zmiany"
+  ],
+  "extra_tcp_ports": [
+    502,
+    1502,
+    6607,
+    8080
+  ]
+}

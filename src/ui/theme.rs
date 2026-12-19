@@ -231,10 +231,12 @@ pub fn card(p: &Palette) -> Frame {
 }
 
 pub fn heading(p: &Palette, ui: &mut Ui, text: &str) -> Response {
+    let text = crate::i18n::tr(text);
     ui.add(egui::Label::new(RichText::new(text).font(bold(16.)).color(p.text)).truncate())
 }
 
 pub fn primary<'a>(p: &Palette, label: &'a str) -> Button<'a> {
+    let label = crate::i18n::tr(label);
     Button::new(RichText::new(label).color(p.accent_text).font(bold(14.)))
         .fill(p.accent)
         .stroke(Stroke::NONE)
@@ -243,6 +245,7 @@ pub fn primary<'a>(p: &Palette, label: &'a str) -> Button<'a> {
 }
 
 pub fn ghost<'a>(p: &Palette, label: &'a str) -> Button<'a> {
+    let label = crate::i18n::tr(label);
     Button::new(RichText::new(label).color(p.text).size(14.))
         .fill(C::TRANSPARENT)
         .stroke(Stroke::new(1.2, p.border))
@@ -252,13 +255,14 @@ pub fn ghost<'a>(p: &Palette, label: &'a str) -> Button<'a> {
 
 pub fn caption(p: &Palette, ui: &mut Ui, text: &str) {
     ui.label(
-        RichText::new(text.to_uppercase())
+        RichText::new(crate::i18n::tr(text).to_uppercase())
             .font(bold(11.5))
             .color(p.muted),
     );
 }
 
 pub fn pill(ui: &mut Ui, text: &str, fg: C, bg: C) -> Response {
+    let text = crate::i18n::tr(text);
     let font = bold(12.);
     let galley = ui.painter().layout_no_wrap(text.into(), font, fg);
     let size = vec2(galley.size().x + 20., 24.);
@@ -313,8 +317,10 @@ pub fn toggle(p: &Palette, ui: &mut Ui, on: &mut bool) -> Response {
 pub fn switch_row(p: &Palette, ui: &mut Ui, on: &mut bool, label: &str) -> Response {
     ui.horizontal(|ui| {
         let r = toggle(p, ui, on);
-        let text =
-            ui.add(egui::Label::new(RichText::new(label).color(p.text)).sense(Sense::click()));
+        let text = ui.add(
+            egui::Label::new(RichText::new(crate::i18n::tr(label)).color(p.text))
+                .sense(Sense::click()),
+        );
         if text.clicked() && ui.is_enabled() {
             *on = !*on;
         }
@@ -377,7 +383,7 @@ pub fn segmented<T: PartialEq + Copy>(
         };
         let galley = ui
             .painter()
-            .layout_no_wrap((*label).to_owned(), font, color);
+            .layout_no_wrap(crate::i18n::tr(label).to_owned(), font, color);
         let clip = ui.painter().with_clip_rect(cell.shrink(2.));
         clip.galley(cell.center() - galley.size() / 2., galley, color);
         if response.clicked() && !on && ui.is_enabled() {
@@ -398,7 +404,14 @@ pub fn stat(p: &Palette, ui: &mut Ui, value: &str, label: &str, color: C, width:
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 2.;
                 ui.label(RichText::new(value).font(bold(22.)).color(color));
-                ui.add(egui::Label::new(RichText::new(label).size(12.).color(p.muted)).truncate());
+                ui.add(
+                    egui::Label::new(
+                        RichText::new(crate::i18n::tr(label))
+                            .size(12.)
+                            .color(p.muted),
+                    )
+                    .truncate(),
+                );
             });
         });
 }

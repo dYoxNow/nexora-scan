@@ -186,6 +186,19 @@ impl Actions {
             && crate::findings::days_until(&a.due, now).is_some_and(|d| d < 0)
     }
 
+    /// Kolejność wyświetlania wg terminu (D2): otwarte z najbliższym terminem najpierw,
+    /// potem otwarte bez terminu, na końcu zamknięte.
+    pub fn order_by_due(&self, now: i64) -> Vec<usize> {
+        let mut order: Vec<usize> = (0..self.items.len()).collect();
+        order.sort_by_key(|&k| {
+            let a = &self.items[k];
+            let open = matches!(a.status, Status::Open | Status::InProgress);
+            let days = crate::findings::days_until(&a.due, now);
+            (!open, days.is_none(), days.unwrap_or(0), k)
+        });
+        order
+    }
+
     pub fn open_count(&self) -> usize {
         self.items
             .iter()
@@ -244,6 +257,30 @@ mod tests {
         assert!(item.returned && item.closed.is_none());
         a.set_status(id, Status::InProgress, 5);
         assert!(!a.items[0].returned);
+    }
+
+    #[test]
+    fn order_by_due_puts_the_nearest_open_deadline_first() {
+        let mut a = Actions::default();
+        for (title, due) in [
+            ("bez terminu", ""),
+            ("później", "2030-06-01"),
+            ("wcześniej", "2030-01-01"),
+            ("zamknięte", "2029-01-01"),
+        ] {
+            let id = a.add_manual(title, 1);
+            if let Some(x) = a.items.iter_mut().find(|x| x.id == id) {
+                x.due = due.into();
+            }
+        }
+        let closed = a.items[3].id;
+        a.set_status(closed, Status::Closed, 2);
+        let titles: Vec<&str> = a
+            .order_by_due(1_700_000_000_000)
+            .into_iter()
+            .map(|k| a.items[k].title.as_str())
+            .collect();
+        assert_eq!(titles, ["wcześniej", "później", "bez terminu", "zamknięte"]);
     }
 
     #[test]

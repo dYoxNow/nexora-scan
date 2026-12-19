@@ -611,6 +611,21 @@ impl App {
             self.show_rail(ctx);
             self.workspace.focus = true;
         }
+        if self.active_section() == 2 && !self.project.reviews.is_empty() {
+            let back = key(M::COMMAND | M::SHIFT, Key::Tab);
+            if back || key(M::COMMAND, Key::Tab) {
+                let now = if self.workspace.reports {
+                    super::audit::ReviewTab::Reports
+                } else {
+                    self.workspace.review_tab
+                };
+                let next = now.step(!back);
+                self.workspace.reports = next == super::audit::ReviewTab::Reports;
+                if !self.workspace.reports {
+                    self.workspace.review_tab = next;
+                }
+            }
+        }
         if key(M::NONE, Key::Escape) {
             self.workspace.moving = None;
             self.workspace.draft = None;
@@ -651,7 +666,7 @@ impl App {
             ui.spacing_mut().button_padding.x = 9.;
         }
         fn item(ui: &mut Ui, title: &str, key: &str, enabled: bool) -> bool {
-            let button = Button::new(title)
+            let button = Button::new(crate::i18n::tr(title))
                 .shortcut_text(key)
                 .min_size(vec2(ui.available_width(), 29.));
             if ui.add_enabled(enabled, button).clicked() {
@@ -663,7 +678,7 @@ impl App {
         }
         let idle = !self.busy() && self.pending.is_none();
         let data = !self.project.reviews.is_empty();
-        let file = ui.menu_button("Plik", |ui| {
+        let file = ui.menu_button(crate::i18n::tr("Plik"), |ui| {
             setup(ui);
             if item(ui, "Nowy projekt…", "Ctrl+N", idle) {
                 self.action(|s| s.create(None));
@@ -687,6 +702,23 @@ impl App {
                 !self.busy() && self.project.db.is_some(),
             ) {
                 self.action(Self::copy_project);
+            }
+            let open = !self.busy() && self.project.db.is_some();
+            if item(ui, "Zapisz projekt jako szablon…", "", open) {
+                self.profiles.dialog = Some(super::profiles::Dialog::SaveTemplate(
+                    self.project.site.clone(),
+                ));
+            }
+            if item(ui, "Importuj szablon…", "", !self.busy()) {
+                self.action(Self::import_template);
+            }
+            if item(
+                ui,
+                "Eksportuj szablon projektu…",
+                "",
+                self.project.template.is_some(),
+            ) {
+                self.action(Self::export_template);
             }
             let pin = if self.workspace.pinned.contains(&self.project.path) {
                 "Odepnij projekt"
@@ -717,7 +749,7 @@ impl App {
         if ui.input(|i| i.key_pressed(Key::F10)) {
             file.response.request_focus();
         }
-        ui.menu_button("Edytuj", |ui| {
+        ui.menu_button(crate::i18n::tr("Edytuj"), |ui| {
             setup(ui);
             if item(ui, "Szukaj w aplikacji", "Ctrl+F", true) {
                 self.open_search();
@@ -741,7 +773,7 @@ impl App {
                 }
             }
             ui.separator();
-            ui.checkbox(&mut self.term.verbose, "Pełny dziennik");
+            ui.checkbox(&mut self.term.verbose, crate::i18n::tr("Pełny dziennik"));
             if item(ui, "Kopiuj dziennik", "", true) {
                 ui.ctx().copy_text(self.term.text());
             }
@@ -753,7 +785,7 @@ impl App {
                 self.settings = true;
             }
         });
-        ui.menu_button("Widok", |ui| {
+        ui.menu_button(crate::i18n::tr("Widok"), |ui| {
             setup(ui);
             for (n, title) in SECTIONS.iter().enumerate() {
                 if item(ui, title, &format!("Ctrl+{}", n + 1), true) {
@@ -768,6 +800,35 @@ impl App {
                 self.jump(1);
                 self.view = View::L2;
             }
+            if item(ui, "Strefy", "", data) {
+                self.jump(1);
+                self.view = View::Zones;
+            }
+            ui.menu_button(crate::i18n::tr("Kolumny listy hostów"), |ui| {
+                for slot in 0..self.table_state.columns.len() {
+                    ui.menu_button(
+                        format!("Kolumna {}: {}", slot + 1, self.table_state.column(slot).0),
+                        |ui| {
+                            for (c, (name, _, _)) in super::hosts::CATALOG.iter().enumerate() {
+                                if ui
+                                    .selectable_label(self.table_state.columns[slot] == c, *name)
+                                    .clicked()
+                                {
+                                    self.table_state.set_column(slot, c);
+                                    self.table_state.sort(&mut self.rows);
+                                    ui.close();
+                                }
+                            }
+                        },
+                    );
+                }
+                ui.separator();
+                if ui.button("Przywróć domyślne").clicked() {
+                    self.table_state.reset_columns();
+                    self.table_state.sort(&mut self.rows);
+                    ui.close();
+                }
+            });
             ui.separator();
             if item(
                 ui,
@@ -811,10 +872,13 @@ impl App {
                 self.travel(false);
             }
         });
-        ui.menu_button("Pomoc", |ui| {
+        ui.menu_button(crate::i18n::tr("Pomoc"), |ui| {
             setup(ui);
             if item(ui, "Skróty i instrukcja", "F1", true) {
                 self.help = true;
+            }
+            if item(ui, "O programie…", "", true) {
+                self.intro.show();
             }
             if item(ui, "Zapisz licencje składników…", "", true) {
                 self.action(Self::save_licenses);
@@ -1023,6 +1087,9 @@ impl App {
             }
             let input = ui.add(
                 egui::TextEdit::singleline(&mut name)
+                    .min_size(vec2(0., theme::FIELD_H))
+                    .margin(egui::Margin::ZERO)
+                    .align(egui::Align2::LEFT_CENTER)
                     .desired_width(ui.available_width())
                     .char_limit(80)
                     .hint_text("Nazwa folderu"),
@@ -2023,6 +2090,45 @@ mod tests {
         assert!(!source.exists(), "{}", app.message);
         assert_eq!(Store::open(&target.join("Drag.nexora"))?.site()?, "Drag");
         Ok(())
+    }
+
+    #[test]
+    fn ctrl_tab_walks_review_tabs() {
+        use super::super::audit::ReviewTab;
+        use egui::{Event, Modifiers as M};
+        assert_eq!(ReviewTab::Reports.step(true), ReviewTab::Summary);
+        assert_eq!(ReviewTab::Summary.step(false), ReviewTab::Reports);
+        let mut app = App::default();
+        app.show_sample().unwrap();
+        app.jump(2);
+        let ctx = egui::Context::default();
+        let mut press = |modifiers| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1366., 768.),
+                    )),
+                    events: vec![
+                        Event::ModifiersChanged(modifiers),
+                        Event::Key {
+                            key: Key::Tab,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.shell(ui),
+            );
+            out.textures_delta.clear();
+            (app.workspace.review_tab, app.workspace.reports)
+        };
+        let start = press(M::NONE).0;
+        assert_eq!(press(M::COMMAND).0, start.step(true));
+        assert_eq!(press(M::COMMAND | M::SHIFT).0, start);
     }
 
     #[test]

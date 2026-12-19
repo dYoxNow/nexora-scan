@@ -29,9 +29,13 @@ impl App {
             "recent":self.workspace.recent,
             "operator": self.operator,
             "wide": self.wide,
+            "wizard_off": self.wizard.off,
+            "intro_seen": self.intro.seen,
+            "notify": !self.audit.notify_off,
+            "lang": crate::i18n::current().code(),
             "adapter_widths":self.adapter_widths,
             "root": self.workspace.root,
-            "verbose":self.term.verbose,"columns2": self.table_state.widths,
+            "verbose":self.term.verbose,"columns2": self.table_state.widths,"columns3": self.table_state.columns,
             "last_dir": self.last_dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
             "card": self.cards.get(self.card).map(|c| c.guid.clone()).or_else(|| self.preferred_card.clone()),
             "scan": scan,
@@ -69,6 +73,18 @@ impl App {
         if let Ok(widths) = widths {
             self.table_state.widths = widths.map(|w| w.clamp(super::hosts::MIN_COLUMN, 4096.));
         }
+        self.wizard.off = v["wizard_off"].as_bool().unwrap_or(false);
+        self.intro.seen = v["intro_seen"].as_bool().unwrap_or(false);
+        self.audit.notify_off = !v["notify"].as_bool().unwrap_or(true);
+        if let Some(lang) = v["lang"].as_str().and_then(crate::i18n::Lang::parse) {
+            crate::i18n::set(lang);
+        }
+        if let Ok(columns) = serde_json::from_value::<[usize; 5]>(v["columns3"].clone()) {
+            let unique: std::collections::BTreeSet<usize> = columns.iter().copied().collect();
+            if unique.len() == 5 && columns.iter().all(|c| *c < super::hosts::CATALOG.len()) {
+                self.table_state.columns = columns;
+            }
+        }
         if let Some(o) = v["operator"].as_str() {
             self.operator = o.to_owned();
         }
@@ -89,9 +105,15 @@ impl App {
     }
 
     pub(super) fn load_prefs(&mut self) {
-        if let Some(json) = path().and_then(|p| std::fs::read_to_string(p).ok()) {
+        let json = path().and_then(|p| std::fs::read_to_string(p).ok());
+        let saved_lang = json.as_deref().is_some_and(|j| j.contains("\"lang\""));
+        if !saved_lang {
+            crate::i18n::set(crate::i18n::system());
+        }
+        if let Some(json) = json {
             self.restore_prefs(&json);
         }
+        self.intro.open = !self.intro.seen;
     }
 
     /// Zapisuje ustawienia, gdy coś się zmieniło. Wywoływane co klatkę; zapis tylko po zmianie.

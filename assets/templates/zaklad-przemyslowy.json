@@ -1,0 +1,46 @@
+{
+  "v": 1,
+  "id": "zaklad-przemyslowy",
+  "name": "Zakład przemysłowy",
+  "description": "Sieć produkcyjna OT oddzielona od biura, z oceną separacji.",
+  "builtin": true,
+  "profile_id": "ot",
+  "segments": [
+    {
+      "name": "Sieć OT",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "Biuro",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": true
+    },
+    {
+      "name": "Zarządzanie",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    }
+  ],
+  "separation_test": false,
+  "required_asset_fields": [
+    "owner",
+    "criticality",
+    "function"
+  ],
+  "rule_overrides": {},
+  "report_sections": [
+    "ustalenia",
+    "plan",
+    "aktywa",
+    "separacja",
+    "zmiany"
+  ],
+  "extra_tcp_ports": []
+}

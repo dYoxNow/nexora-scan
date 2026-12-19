@@ -11,6 +11,7 @@ use crate::{
 #[derive(Clone, Copy, Default, PartialEq, Eq, Debug)]
 pub enum ReviewTab {
     #[default]
+    Summary,
     Compare,
     Findings,
     Actions,
@@ -19,31 +20,50 @@ pub enum ReviewTab {
 }
 
 impl ReviewTab {
-    pub const ALL: [(Self, &'static str); 5] = [
+    pub const ALL: [(Self, &'static str); 6] = [
+        (Self::Summary, "Podsumowanie"),
         (Self::Compare, "Porównanie"),
         (Self::Findings, "Ustalenia"),
         (Self::Actions, "Plan działań"),
         (Self::Separation, "Separacja"),
         (Self::Reports, "Raporty"),
     ];
+
+    /// Następna (albo poprzednia) karta, po ostatniej wraca do pierwszej (Ctrl+Tab).
+    pub fn step(self, forward: bool) -> Self {
+        let n = Self::ALL.len();
+        let at = Self::ALL.iter().position(|(t, _)| *t == self).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        Self::ALL[next].0
+    }
 }
 
 #[derive(Default)]
 pub(super) struct AuditState {
-    cache: Option<((Uuid, usize, usize), Vec<Finding>)>,
+    pub(super) cache: Option<((Uuid, usize, usize), Vec<Finding>)>,
     pub only: Option<Severity>,
     pub resolved: bool,
     pub open: Option<String>,
     pub deciding: Option<DecisionState>,
     pub note: String,
     pub new_action: String,
+    /// Tekst powiadomienia o końcu skanu, do pokazania przy następnej klatce.
+    pub notice: Option<String>,
     /// Macierz separacji wizyty: (wizyta, wynik).
     matrix: Option<(Uuid, Matrix)>,
     pub cell: Option<(Uuid, Uuid)>,
     separation: Option<std::sync::mpsc::Receiver<Vec<Cell>>>,
+    /// Bez migania paska zadań po końcu skanu (E5, ustawienie aplikacji).
+    pub notify_off: bool,
+    /// Plan działań ułożony wg terminu zamiast kolejności dodania (D2).
+    pub by_due: bool,
 }
 
-fn color(p: &Palette, s: Severity) -> egui::Color32 {
+pub(super) fn color(p: &Palette, s: Severity) -> egui::Color32 {
     match s {
         Severity::Critical | Severity::High => p.bad,
         Severity::Medium => p.warn,
@@ -65,6 +85,46 @@ impl App {
         {
             return list.clone();
         }
+        let bridges = self.bridges_of(index);
+        let r = &self.project.reviews[index];
+        let ctx = Context {
+            segments: &self.project.segments,
+            reachable,
+            bridges,
+            now: crate::domain::now(),
+            overrides: self
+                .project
+                .template
+                .as_ref()
+                .map(|t| t.overrides())
+                .unwrap_or_default(),
+            vulns: crate::vulns::scan(&r.scan, &r.hosts),
+        };
+        let list = findings::evaluate(&r.scan, &r.hosts, &ctx);
+        self.audit.cache = Some((key, list.clone()));
+        list
+    }
+
+    /// Kolumny listy hostów zależne od projektu: nazwa segmentu i liczba otwartych ustaleń.
+    pub(super) fn fill_audit_columns(&mut self) {
+        let findings = self.findings_of(self.current);
+        let mut counts: BTreeMap<Uuid, usize> = BTreeMap::new();
+        for f in &findings {
+            if !self.project.decisions.contains_key(&f.key()) {
+                *counts.entry(f.host).or_default() += 1;
+            }
+        }
+        for row in &mut self.rows {
+            row.fields[16] = crate::segments::name_of(&self.project.segments, row.segment);
+            row.fields[17] = counts
+                .get(&row.h.id)
+                .map(ToString::to_string)
+                .unwrap_or_default();
+        }
+    }
+
+    /// Hosty łączące segmenty w wizycie przeglądu `index` (C3).
+    pub(super) fn bridges_of(&self, index: usize) -> BTreeMap<Uuid, Vec<Uuid>> {
         let parts: Vec<(&crate::classify::Review, Uuid)> = self
             .project
             .visit_at(index)
@@ -77,18 +137,7 @@ impl App {
                     .collect()
             })
             .unwrap_or_default();
-        let r = &self.project.reviews[index];
-        let ctx = Context {
-            segments: &self.project.segments,
-            reachable,
-            bridges: crate::bridges::detect(&parts),
-            now: crate::domain::now(),
-            vulns: crate::vulns::scan(&r.scan, &r.hosts),
-            ..Context::default()
-        };
-        let list = findings::evaluate(&r.scan, &r.hosts, &ctx);
-        self.audit.cache = Some((key, list.clone()));
-        list
+        crate::bridges::detect(&parts)
     }
 
     /// Po nowym przeglądzie: dopasuj plan działań do tego, co skan znalazł teraz.
@@ -124,6 +173,7 @@ impl App {
             )?;
         }
         self.project.decisions.insert(key.to_owned(), d);
+        self.fill_audit_columns();
         self.audit.deciding = None;
         self.audit.note.clear();
         Ok(())
@@ -134,6 +184,7 @@ impl App {
             db.delete_meta(&findings::decision_meta_key(key))?;
         }
         self.project.decisions.remove(key);
+        self.fill_audit_columns();
         Ok(())
     }
 
@@ -141,6 +192,8 @@ impl App {
     pub(super) fn make_review_report(&mut self) -> Result<()> {
         use crate::reports::review;
         let findings = self.findings_of(self.current);
+        let separation = self.matrix_of(self.current);
+        let bridges = self.bridges_of(self.current);
         let r = self
             .project
             .reviews
@@ -156,6 +209,9 @@ impl App {
             decisions: &self.project.decisions,
             actions: &self.project.actions,
             names: &names,
+            segments: &self.project.segments,
+            separation: &separation,
+            bridges: &bridges,
             now: crate::domain::now(),
         };
         let data = review::bundle(&input)?;
@@ -209,18 +265,8 @@ impl App {
         m
     }
 
-    /// Uruchamia test separacji z bieżącej karty w osobnym wątku (C4). Tylko ICMP i
-    /// połączenia TCP na znane otwarte porty, w limitach wybranego profilu.
-    pub(super) fn start_separation(&mut self) -> Result<()> {
-        ensure!(self.audit.separation.is_none(), "Test separacji już trwa.");
-        ensure!(
-            self.profile != crate::scan::plan::Profile::PassiveOnly,
-            "Wybierz profil przed testem separacji."
-        );
-        let (_, card, _) = self.plan()?;
-        let source = crate::scan::plan::source_prefix(&card)
-            .context("Karta nie ma adresu IPv4, z którego można testować.")?;
-        let (from, _, _) = self.chosen_segment();
+    /// Cele testu separacji: najnowszy skan każdego innego segmentu (C4).
+    pub(super) fn separation_targets(&self, from: Uuid) -> Option<Vec<separation::Target>> {
         let mut latest: BTreeMap<Uuid, &crate::classify::Review> = BTreeMap::new();
         for r in &self.project.scans {
             if let Some(seg) = self.project.scan_segments.get(&r.scan.id)
@@ -233,10 +279,24 @@ impl App {
             .into_iter()
             .flat_map(|(seg, r)| separation::targets_of(seg, r))
             .collect();
+        (!targets.is_empty()).then_some(targets)
+    }
+
+    /// Uruchamia test separacji z bieżącej karty w osobnym wątku (C4). Tylko ICMP i
+    /// połączenia TCP na znane otwarte porty, w limitach wybranego profilu.
+    pub(super) fn start_separation(&mut self) -> Result<()> {
+        ensure!(self.audit.separation.is_none(), "Test separacji już trwa.");
         ensure!(
-            !targets.is_empty(),
-            "Brak znanych hostów w innych segmentach. Przeskanuj najpierw pozostałe segmenty."
+            self.profile != crate::scan::plan::Profile::PassiveOnly,
+            "Wybierz profil przed testem separacji."
         );
+        let (_, card, _) = self.plan()?;
+        let source = crate::scan::plan::source_prefix(&card)
+            .context("Karta nie ma adresu IPv4, z którego można testować.")?;
+        let (from, _, _) = self.chosen_segment();
+        let targets = self.separation_targets(from).context(
+            "Brak znanych hostów w innych segmentach. Przeskanuj najpierw pozostałe segmenty.",
+        )?;
         let profile = self.profile;
         let (tx, rx) = std::sync::mpsc::channel();
         self.audit.separation = Some(rx);
@@ -580,10 +640,26 @@ impl App {
             );
             return;
         }
+        ui.horizontal(|ui| {
+            theme::segmented(
+                &p,
+                ui,
+                &mut self.audit.by_due,
+                &[(false, "Kolejność dodania"), (true, "Wg terminu")],
+                300.,
+            );
+        });
+        ui.add_space(6.);
+        let order = if self.audit.by_due {
+            self.project.actions.order_by_due(now)
+        } else {
+            (0..self.project.actions.items.len()).collect()
+        };
         let mut changed = false;
         let mut closed: Vec<(Uuid, Status)> = Vec::new();
         let mut remove = None;
-        for a in &mut self.project.actions.items {
+        for k in order {
+            let a = &mut self.project.actions.items[k];
             let overdue = Actions::is_overdue(a, now);
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
