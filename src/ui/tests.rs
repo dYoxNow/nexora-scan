@@ -105,10 +105,10 @@ fn views_render_in_every_theme_and_preserve_project_isolation() -> Result<()> {
                 assert!(frame(&mut app, &ctx, size) > 0);
             }
             if page == 1 {
-                app.view = if app.view == View::L3 {
-                    View::L2
-                } else {
-                    View::L3
+                app.view = match app.view {
+                    View::L3 => View::L2,
+                    View::L2 => View::Zones,
+                    View::Zones => View::L3,
                 };
             }
             if page == 2 {

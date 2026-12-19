@@ -16,6 +16,7 @@ mod summary;
 mod theme;
 mod wizard;
 mod workspace;
+mod zones;
 use crate::{
     baseline::Baseline,
     classify::Review,

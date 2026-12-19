@@ -47,6 +47,8 @@ pub(super) struct Conditions {
     listening: Option<bool>,
     /// Rodzaj urządzenia (etykieta klasy).
     class: String,
+    /// Segment (identyfikator i nazwa do etykiety filtra).
+    pub(super) segment: Option<(Uuid, String)>,
 }
 
 enum Subnet {
@@ -128,6 +130,7 @@ impl Conditions {
                 && self.unknown.is_none_or(|b| b == r.unknown)
                 && self.listening.is_none_or(|b| b == !r.open.is_empty())
                 && (self.class.is_empty() || self.class == r.fields[4])
+                && self.segment.as_ref().is_none_or(|(id, _)| *id == r.segment)
         })
     }
 
@@ -224,6 +227,9 @@ impl Conditions {
         if !self.class.is_empty() {
             list.push((18, format!("Rodzaj: {}", self.class)));
         }
+        if let Some((_, name)) = &self.segment {
+            list.push((19, format!("Segment: {name}")));
+        }
         list
     }
     fn remove(&mut self, i: usize) {
@@ -244,7 +250,8 @@ impl Conditions {
             15 => self.exclude.clear(),
             16 => self.unknown = None,
             17 => self.listening = None,
-            _ => self.class.clear(),
+            18 => self.class.clear(),
+            _ => self.segment = None,
         }
     }
 }
@@ -265,6 +272,10 @@ pub(super) struct Filters {
 }
 
 impl Filters {
+    /// Pokaż tylko hosty z danego segmentu (z widoku Strefy).
+    pub fn only_segment(&mut self, id: Uuid, name: String) {
+        self.active.segment = Some((id, name));
+    }
     pub fn clear(&mut self) {
         self.active = Conditions::default();
         self.selected.clear();
@@ -366,6 +377,7 @@ pub(super) struct Row {
     services: BTreeSet<String>,
     ot: bool,
     unknown: bool,
+    pub segment: Uuid,
     pub h: Host,
     pub address: Option<IpAddr>,
     pub fields: [String; 10],
@@ -522,6 +534,7 @@ pub(super) fn rows(r: &Review, d: &Changes) -> Vec<Row> {
             ot,
             unknown,
             export,
+            segment: crate::visits::host_segment(r, h.id),
             h: h.clone(),
             address: ips.first().copied(),
             ips,
@@ -878,8 +891,12 @@ impl App {
                 &p,
                 ui,
                 &mut self.view,
-                &[(View::L3, "Lista hostów"), (View::L2, "Mapa")],
-                if width < 440. { 184. } else { 222. },
+                &[
+                    (View::L3, "Lista hostów"),
+                    (View::L2, "Mapa"),
+                    (View::Zones, "Strefy"),
+                ],
+                if width < 440. { 260. } else { 320. },
             );
 
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
@@ -928,11 +945,16 @@ impl App {
             self.filters(ui);
             ui.add_space(10.);
         }
-        if self.view == View::L3 {
-            self.table(ui);
-        } else {
-            self.filters.panel = false;
-            self.l2(ui);
+        match self.view {
+            View::L3 => self.table(ui),
+            View::L2 => {
+                self.filters.panel = false;
+                self.l2(ui);
+            }
+            View::Zones => {
+                self.filters.panel = false;
+                self.zones_view(ui);
+            }
         }
     }
 
@@ -1981,6 +2003,28 @@ mod tests {
         click(&mut a, egui::pos2(100., 870.));
         assert!(!a.filters.panel);
         assert_eq!(a.filters.active.ports, "80");
+    }
+
+    #[test]
+    fn segment_filter_keeps_only_hosts_of_that_segment() -> Result<()> {
+        let mut a = App::default();
+        a.show_sample()?;
+        let all = a.visible().len();
+        assert!(all > 1);
+        let other = Uuid::new_v4();
+        a.rows[0].segment = other;
+        a.filters.only_segment(other, "Biuro".into());
+        assert_eq!(a.visible(), vec![0]);
+        assert!(
+            a.filters
+                .active
+                .tags()
+                .iter()
+                .any(|(_, t)| t == "Segment: Biuro")
+        );
+        a.filters.active.remove(19);
+        assert_eq!(a.visible().len(), all);
+        Ok(())
     }
 
     #[test]

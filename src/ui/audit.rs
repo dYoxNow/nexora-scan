@@ -69,23 +69,12 @@ impl App {
         {
             return list.clone();
         }
-        let parts: Vec<(&crate::classify::Review, Uuid)> = self
-            .project
-            .visit_at(index)
-            .map(|v| {
-                self.project
-                    .scans
-                    .iter()
-                    .filter(|s| v.scans.contains(&s.scan.id))
-                    .filter_map(|s| Some((s, *self.project.scan_segments.get(&s.scan.id)?)))
-                    .collect()
-            })
-            .unwrap_or_default();
+        let bridges = self.bridges_of(index);
         let r = &self.project.reviews[index];
         let ctx = Context {
             segments: &self.project.segments,
             reachable,
-            bridges: crate::bridges::detect(&parts),
+            bridges,
             now: crate::domain::now(),
             overrides: self
                 .project
@@ -98,6 +87,23 @@ impl App {
         let list = findings::evaluate(&r.scan, &r.hosts, &ctx);
         self.audit.cache = Some((key, list.clone()));
         list
+    }
+
+    /// Hosty łączące segmenty w wizycie przeglądu `index` (C3).
+    pub(super) fn bridges_of(&self, index: usize) -> BTreeMap<Uuid, Vec<Uuid>> {
+        let parts: Vec<(&crate::classify::Review, Uuid)> = self
+            .project
+            .visit_at(index)
+            .map(|v| {
+                self.project
+                    .scans
+                    .iter()
+                    .filter(|s| v.scans.contains(&s.scan.id))
+                    .filter_map(|s| Some((s, *self.project.scan_segments.get(&s.scan.id)?)))
+                    .collect()
+            })
+            .unwrap_or_default();
+        crate::bridges::detect(&parts)
     }
 
     /// Po nowym przeglądzie: dopasuj plan działań do tego, co skan znalazł teraz.
