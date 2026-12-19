@@ -28,6 +28,18 @@ impl ReviewTab {
         (Self::Separation, "Separacja"),
         (Self::Reports, "Raporty"),
     ];
+
+    /// Następna (albo poprzednia) karta, po ostatniej wraca do pierwszej (Ctrl+Tab).
+    pub fn step(self, forward: bool) -> Self {
+        let n = Self::ALL.len();
+        let at = Self::ALL.iter().position(|(t, _)| *t == self).unwrap_or(0);
+        let next = if forward {
+            (at + 1) % n
+        } else {
+            (at + n - 1) % n
+        };
+        Self::ALL[next].0
+    }
 }
 
 #[derive(Default)]

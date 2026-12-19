@@ -611,6 +611,21 @@ impl App {
             self.show_rail(ctx);
             self.workspace.focus = true;
         }
+        if self.active_section() == 2 && !self.project.reviews.is_empty() {
+            let back = key(M::COMMAND | M::SHIFT, Key::Tab);
+            if back || key(M::COMMAND, Key::Tab) {
+                let now = if self.workspace.reports {
+                    super::audit::ReviewTab::Reports
+                } else {
+                    self.workspace.review_tab
+                };
+                let next = now.step(!back);
+                self.workspace.reports = next == super::audit::ReviewTab::Reports;
+                if !self.workspace.reports {
+                    self.workspace.review_tab = next;
+                }
+            }
+        }
         if key(M::NONE, Key::Escape) {
             self.workspace.moving = None;
             self.workspace.draft = None;
@@ -2055,6 +2070,45 @@ mod tests {
         assert!(!source.exists(), "{}", app.message);
         assert_eq!(Store::open(&target.join("Drag.nexora"))?.site()?, "Drag");
         Ok(())
+    }
+
+    #[test]
+    fn ctrl_tab_walks_review_tabs() {
+        use super::super::audit::ReviewTab;
+        use egui::{Event, Modifiers as M};
+        assert_eq!(ReviewTab::Reports.step(true), ReviewTab::Summary);
+        assert_eq!(ReviewTab::Summary.step(false), ReviewTab::Reports);
+        let mut app = App::default();
+        app.show_sample().unwrap();
+        app.jump(2);
+        let ctx = egui::Context::default();
+        let mut press = |modifiers| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1366., 768.),
+                    )),
+                    events: vec![
+                        Event::ModifiersChanged(modifiers),
+                        Event::Key {
+                            key: Key::Tab,
+                            physical_key: None,
+                            pressed: true,
+                            repeat: false,
+                            modifiers,
+                        },
+                    ],
+                    ..Default::default()
+                },
+                |ui| app.shell(ui),
+            );
+            out.textures_delta.clear();
+            (app.workspace.review_tab, app.workspace.reports)
+        };
+        let start = press(M::NONE).0;
+        assert_eq!(press(M::COMMAND).0, start.step(true));
+        assert_eq!(press(M::COMMAND | M::SHIFT).0, start);
     }
 
     #[test]
