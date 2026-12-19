@@ -665,7 +665,7 @@ impl App {
         self.poll_separation(&ctx);
         if let Some(text) = self.audit.notice.take() {
             self.message = text;
-            if !ctx.input(|i| i.focused) {
+            if !self.audit.notify_off && !ctx.input(|i| i.focused) {
                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
                     egui::UserAttentionType::Informational,
                 ));
@@ -822,10 +822,19 @@ impl App {
                     mode = Some(m);
                 }
                 ui.add_space(10.);
+                caption(&p, ui, "Powiadomienia");
+                let mut notify = !self.audit.notify_off;
+                theme::switch_row(&p, ui, &mut notify, "Powiadom o końcu skanu").on_hover_text(
+                    "Gdy okno jest w tle, przycisk na pasku zadań miga po zakończeniu skanu.",
+                );
+                self.audit.notify_off = !notify;
+                ui.add_space(10.);
                 caption(&p, ui, "Wykonawca raportów");
                 ui.add(
                     egui::TextEdit::singleline(&mut self.operator)
                         .min_size(egui::vec2(0., theme::FIELD_H))
+                        .margin(egui::Margin::ZERO)
+                        .align(egui::Align2::LEFT_CENTER)
                         .desired_width(380.)
                         .hint_text("Imię i nazwisko lub firma"),
                 );

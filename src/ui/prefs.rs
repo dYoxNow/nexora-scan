@@ -31,6 +31,7 @@ impl App {
             "wide": self.wide,
             "wizard_off": self.wizard.off,
             "intro_seen": self.intro.seen,
+            "notify": !self.audit.notify_off,
             "lang": crate::i18n::current().code(),
             "adapter_widths":self.adapter_widths,
             "root": self.workspace.root,
@@ -74,6 +75,7 @@ impl App {
         }
         self.wizard.off = v["wizard_off"].as_bool().unwrap_or(false);
         self.intro.seen = v["intro_seen"].as_bool().unwrap_or(false);
+        self.audit.notify_off = !v["notify"].as_bool().unwrap_or(true);
         if let Some(lang) = v["lang"].as_str().and_then(crate::i18n::Lang::parse) {
             crate::i18n::set(lang);
         }

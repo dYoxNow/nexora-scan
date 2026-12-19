@@ -57,6 +57,8 @@ pub(super) struct AuditState {
     matrix: Option<(Uuid, Matrix)>,
     pub cell: Option<(Uuid, Uuid)>,
     separation: Option<std::sync::mpsc::Receiver<Vec<Cell>>>,
+    /// Bez migania paska zadań po końcu skanu (E5, ustawienie aplikacji).
+    pub notify_off: bool,
     /// Plan działań ułożony wg terminu zamiast kolejności dodania (D2).
     pub by_due: bool,
 }

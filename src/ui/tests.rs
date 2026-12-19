@@ -713,6 +713,18 @@ fn old_column_widths_follow_their_fields_once() {
 }
 
 #[test]
+fn scan_notification_setting_persists_and_defaults_on() {
+    let mut app = App::default();
+    app.restore_prefs("{}");
+    assert!(!app.audit.notify_off);
+    app.audit.notify_off = true;
+    let json = app.prefs_json();
+    let mut other = App::default();
+    other.restore_prefs(&json);
+    assert!(other.audit.notify_off);
+}
+
+#[test]
 fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
     for size in [vec2(1040., 640.), vec2(1366., 768.), vec2(1920., 1080.)] {
         let ctx = egui::Context::default();
