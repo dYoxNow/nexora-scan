@@ -18,13 +18,22 @@ pub const SNMP_SYSTEM: [&[u32]; 4] = [
     &[1, 3, 6, 1, 2, 1, 1, 7, 0],
 ];
 
-fn snmp_pdu(community: &[u8], tag: u8, id: i64, a: i64, b: i64, oids: &[&[u32]]) -> Vec<u8> {
+#[allow(clippy::too_many_arguments)]
+fn snmp_pdu(
+    version: i64,
+    community: &[u8],
+    tag: u8,
+    id: i64,
+    a: i64,
+    b: i64,
+    oids: &[&[u32]],
+) -> Vec<u8> {
     let binds: Vec<Vec<u8>> = oids
         .iter()
         .map(|o| ber::seq(&[ber::oid(o), ber::null()]))
         .collect();
     ber::seq(&[
-        ber::int(1),
+        ber::int(version),
         ber::octets(community),
         ber::tlv(
             tag,
@@ -34,11 +43,21 @@ fn snmp_pdu(community: &[u8], tag: u8, id: i64, a: i64, b: i64, oids: &[&[u32]])
 }
 
 pub fn snmp_get(community: &[u8], id: i64, oids: &[&[u32]]) -> Vec<u8> {
-    snmp_pdu(community, 0xa0, id, 0, 0, oids)
+    snmp_pdu(1, community, 0xa0, id, 0, 0, oids)
 }
 
 pub fn snmp_bulk(community: &[u8], id: i64, oid: &[u32]) -> Vec<u8> {
-    snmp_pdu(community, 0xa5, id, 0, 10, &[oid])
+    snmp_pdu(1, community, 0xa5, id, 0, 10, &[oid])
+}
+
+/// SNMPv1: GetRequest z wersją 0.
+pub fn snmp_get_v1(community: &[u8], id: i64, oids: &[&[u32]]) -> Vec<u8> {
+    snmp_pdu(0, community, 0xa0, id, 0, 0, oids)
+}
+
+/// SNMPv1 nie ma GetBulk: GetNextRequest po jednym wierszu.
+pub fn snmp_next_v1(community: &[u8], id: i64, oid: &[u32]) -> Vec<u8> {
+    snmp_pdu(0, community, 0xa1, id, 0, 0, &[oid])
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -52,7 +71,12 @@ pub fn snmp_response(r: &[u8], id: i64) -> Option<Vec<Bind>> {
     let mut msg = Reader::new(Reader::new(r).expect(0x30)?);
     msg.expect(0x02)?;
     msg.expect(0x04)?;
-    let mut pdu = Reader::new(msg.expect(0xa2)?);
+    pdu_binds(msg.expect(0xa2)?, id)
+}
+
+/// Zmienne z treści GetResponse (bez znacznika 0xa2); błąd agenta lub inne id → None.
+pub fn pdu_binds(body: &[u8], id: i64) -> Option<Vec<Bind>> {
+    let mut pdu = Reader::new(body);
     if ber::uint(pdu.expect(0x02)?)? != id as u64 || ber::uint(pdu.expect(0x02)?)? != 0 {
         return None;
     }

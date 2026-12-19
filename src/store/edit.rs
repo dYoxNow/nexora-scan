@@ -38,6 +38,24 @@ impl Store {
             .optional()?)
     }
 
+    /// Wszystkie wpisy meta o kluczach zaczynających się od `prefix` (bez znaków GLOB).
+    pub fn meta_prefix(&self, prefix: &str) -> Result<Vec<(String, String)>> {
+        let mut stmt = self
+            .db
+            .prepare("SELECT key,value FROM meta WHERE substr(key,1,length(?1))=?1 ORDER BY key")?;
+        let rows = stmt
+            .query_map([prefix], |r| Ok((r.get(0)?, r.get(1)?)))?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    pub fn delete_meta(&mut self, key: &str) -> Result<()> {
+        self.ensure_writable()?;
+        self.db
+            .execute("DELETE FROM meta WHERE key=?1", params![key])?;
+        self.persist()
+    }
+
     pub fn set_meta(&mut self, key: &str, value: &str) -> Result<()> {
         self.ensure_writable()?;
         self.db.execute(

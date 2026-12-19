@@ -24,6 +24,8 @@ pub enum Source {
     LegacyAsset,
     Oui,
     OtCheck,
+    Dns,
+    Tls,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -123,6 +125,20 @@ pub enum ObservationKey {
     Gateway,
     Protocol,
     Egress,
+    /// Czas odpowiedzi w ms (ICMP albo TCP).
+    Rtt,
+    /// Liczba prób ICMP do pierwszej odpowiedzi.
+    Attempts,
+    /// Adres zauważony w odpowiedziach, spoza podsieci karty (B11).
+    ForeignIp,
+    /// Podpowiedź systemu operacyjnego (B10).
+    OsHint,
+    /// Zestaw szyfrów i wersja TLS (B4).
+    Tls,
+    /// Wersja i pozycja poświadczenia, które odpowiedziało na SNMP (B6).
+    SnmpAccess,
+    /// TTL odpowiedzi ICMP (B10).
+    Ttl,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -150,6 +166,10 @@ pub struct Scan {
     pub services: Vec<Service>,
     pub links: Vec<Link>,
     pub imports: Vec<Import>,
+    /// Zakresy zbadane w przeglądzie według segmentu (klucz pusty: sieć główna). Wypełniane
+    /// tylko dla przeglądów złożonych z wizyt; nie jest zapisywane w pliku projektu.
+    #[serde(skip)]
+    pub coverage: BTreeMap<String, Vec<String>>,
 }
 
 impl Scan {
@@ -169,6 +189,7 @@ impl Scan {
             services: Vec::new(),
             links: Vec::new(),
             imports: Vec::new(),
+            coverage: BTreeMap::new(),
         }
     }
 }
@@ -195,6 +216,77 @@ pub struct Host {
     pub category: Kind,
     #[serde(default)]
     pub details: std::collections::BTreeMap<ObservationKey, String>,
+    /// Rejestr aktywów (D1): wpisywany ręcznie, przenoszony między przeglądami.
+    #[serde(default)]
+    pub asset: Asset,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Criticality {
+    #[default]
+    None,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Criticality {
+    pub const ALL: [Self; 5] = [
+        Self::None,
+        Self::Low,
+        Self::Medium,
+        Self::High,
+        Self::Critical,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::None => "Brak",
+            Self::Low => "Niska",
+            Self::Medium => "Średnia",
+            Self::High => "Wysoka",
+            Self::Critical => "Krytyczna",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Asset {
+    pub owner: String,
+    pub criticality: Criticality,
+    /// Proces lub funkcja, którą urządzenie obsługuje.
+    pub function: String,
+    /// Koniec wsparcia producenta, `RRRR-MM-DD`.
+    pub eol: String,
+    /// Czas ostatniej weryfikacji przez operatora (ms od epoki).
+    pub verified: Option<i64>,
+    /// Numer inwentarzowy klienta.
+    pub asset_id: String,
+}
+
+impl Asset {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+
+    /// Nazwy pól, których brakuje, spośród wymaganych w szablonie.
+    pub fn missing(&self, required: &[&str]) -> Vec<&'static str> {
+        let mut out = Vec::new();
+        for r in required {
+            match *r {
+                "owner" if self.owner.trim().is_empty() => out.push("właściciel"),
+                "criticality" if self.criticality == Criticality::None => out.push("krytyczność"),
+                "function" if self.function.trim().is_empty() => out.push("funkcja"),
+                "eol" if self.eol.trim().is_empty() => out.push("koniec wsparcia"),
+                "asset_id" if self.asset_id.trim().is_empty() => out.push("numer inwentarzowy"),
+                _ => {}
+            }
+        }
+        out
+    }
 }
 
 impl Host {
@@ -208,6 +300,7 @@ impl Host {
         self.firmware.clone_from(&h.firmware);
         self.category = h.category;
         self.details.clone_from(&h.details);
+        self.asset = h.asset.clone();
     }
 
     /// Ręczna wartość producenta, modelu lub firmware, jeśli ją wpisano.
@@ -237,6 +330,7 @@ impl Host {
             firmware: String::new(),
             category: Kind::Other,
             details: Default::default(),
+            asset: Asset::default(),
         }
     }
 }

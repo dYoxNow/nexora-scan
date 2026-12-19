@@ -94,6 +94,24 @@ pub trait NetApi: Send + Sync {
         cancelled: &dyn Fn() -> bool,
     ) -> io::Result<Vec<(SocketAddr, Vec<u8>)>>;
 
+    /// Zapytanie multicast IPv6 (mDNS, LLMNR) z karty o indeksie `if_index`. Zwykłe gniazdo
+    /// wysyłające, bez nasłuchu przychodzących połączeń.
+    fn udp_discover6(
+        &self,
+        _if_index: u32,
+        _group: SocketAddr,
+        _payload: &[u8],
+        _window: Duration,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
+        Ok(Vec::new())
+    }
+
+    /// Sąsiedzi IPv6 karty z tablicy systemu (`GetIpNetTable2`). Tylko odczyt.
+    fn ipv6_neighbors(&self, _luid: u64) -> Vec<std::net::Ipv6Addr> {
+        Vec::new()
+    }
+
     fn icmp_hop(
         &self,
         source: Ipv4Addr,

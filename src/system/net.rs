@@ -9,9 +9,9 @@ use windows_sys::{
         NetworkManagement::IpHelper::{
             ConvertInterfaceLuidToGuid, FreeMibTable, GAA_FLAG_INCLUDE_ALL_INTERFACES,
             GAA_FLAG_INCLUDE_GATEWAYS, GAA_FLAG_INCLUDE_PREFIX, GAA_FLAG_SKIP_ANYCAST,
-            GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetIpForwardTable2, GetIpInterfaceTable,
-            GetIpNetTable2, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2, MIB_IPFORWARD_TABLE2,
-            MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE, MIB_IPNET_TABLE2,
+            GAA_FLAG_SKIP_MULTICAST, GetAdaptersAddresses, GetBestRoute2, GetIpForwardTable2,
+            GetIpInterfaceTable, GetIpNetTable2, IP_ADAPTER_ADDRESSES_LH, MIB_IPFORWARD_ROW2,
+            MIB_IPFORWARD_TABLE2, MIB_IPINTERFACE_ROW, MIB_IPINTERFACE_TABLE, MIB_IPNET_TABLE2,
         },
         Networking::WinSock::{
             AF_INET, AF_INET6, AF_UNSPEC, NlnsIncomplete, NlnsUnreachable, SOCKADDR_IN,
@@ -189,6 +189,9 @@ pub fn cards() -> Result<Vec<Adapter>> {
                 }
                 p = a.Next;
             }
+            if let Some(server) = socket_ip(&row.Dhcpv4Server) {
+                card.dhcp = server.to_string();
+            }
             card.ips.dedup();
             card.gateways.dedup();
             out.push(card);
@@ -308,5 +311,40 @@ pub fn neighbors(luid: u64) -> Result<Vec<(IpAddr, Option<[u8; 6]>)>> {
         }
         FreeMibTable(table.cast());
         Ok(out)
+    }
+}
+
+/// Najlepsza trasa systemu do adresu IPv4 (`GetBestRoute2`). Tylko odczyt tablicy tras;
+/// program nigdy nie dodaje adresów ani tras.
+pub fn best_route(target: Ipv4Addr) -> Option<crate::scan::route::BestRoute> {
+    use windows_sys::Win32::Networking::WinSock::{IN_ADDR, IN_ADDR_0};
+    let dest = SOCKADDR_INET {
+        Ipv4: SOCKADDR_IN {
+            sin_family: AF_INET,
+            sin_port: 0,
+            sin_addr: IN_ADDR {
+                S_un: IN_ADDR_0 {
+                    S_addr: u32::from_ne_bytes(target.octets()),
+                },
+            },
+            sin_zero: [0; 8],
+        },
+    };
+    // SAFETY: zerowe struktury wyjściowe o właściwym rozmiarze; wskaźniki żyją przez wywołanie.
+    unsafe {
+        let mut row: MIB_IPFORWARD_ROW2 = std::mem::zeroed();
+        let mut source: SOCKADDR_INET = std::mem::zeroed();
+        let rc = GetBestRoute2(ptr::null(), 0, ptr::null(), &dest, 0, &mut row, &mut source);
+        if rc != 0 {
+            return None;
+        }
+        let next_hop = match inet_ip(&row.NextHop) {
+            Some(IpAddr::V4(ip)) if !ip.is_unspecified() => Some(ip),
+            _ => None,
+        };
+        Some(crate::scan::route::BestRoute {
+            luid: row.InterfaceLuid.Value,
+            next_hop,
+        })
     }
 }

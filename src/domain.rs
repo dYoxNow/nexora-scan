@@ -155,6 +155,8 @@ pub struct Adapter {
     pub ips: Vec<String>,
     pub gateways: Vec<String>,
     pub dns: Vec<String>,
+    /// Serwer DHCP z konfiguracji karty (odczyt z systemu, bez zapytań DHCP).
+    pub dhcp: String,
     pub routes: Vec<String>,
     pub no_arp: bool,
     pub metric4: u32,

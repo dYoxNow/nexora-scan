@@ -1,4 +1,4 @@
-# Nexora Scan 3.0.0 · instrukcja
+# Nexora Scan 3.4.0 · instrukcja
 
 ## 1. Projekt
 
@@ -54,11 +54,29 @@ Jeśli wcześniej wybrano wycofany tryb pasywny, skanowanie pozostanie zablokowa
    - **Test wyjścia do Internetu** pozostaje włączony po skanie i ponownym uruchomieniu, jeśli go włączysz. Przed zmianą sieci sprawdź to ustawienie. Test sprawdza bramę, DNS karty, DNS i TCP 443 do 1.1.1.1 oraz 9.9.9.9, a także ścieżkę ICMP do 8 skoków. Karta rozwiązuje nazwy one.one.one.one i dns.quad9.net, po czym program sprawdza TCP 443 pod uzyskanymi publicznymi adresami IPv4. Bez bramy program ogranicza się do DNS karty. Szczegóły i czasy odpowiedzi znajdziesz w dzienniku, w przeglądach i w raporcie. Systemy IDS mogą zgłosić ten ruch.
 5. Przycisk **Skanuj** (F5) znajduje się na stałym pasku w prawym dolnym rogu widoku **Skan**. Dolny pasek pokazuje postęp. **Edytuj → Kopiuj dziennik** kopiuje dziennik bieżącego projektu do schowka. Włącz **Pełny dziennik**, aby uwzględnić także filtrowane porty i zamknięte usługi. Projekt przechowuje do 6000 ostatnich wpisów. **Esc** zatrzymuje skan w ciągu sekundy i zachowuje wyniki częściowe. Odłączenie kabla przerywa skan.
 
+### Segmenty i wizyty
+
+Pod zakresem znajdziesz pole **Segment**. Program proponuje segment po bramie i adresacji karty, a nową sieć zapisze jako nowy segment. **Segmenty…** pozwala nadać nazwę, rodzaj (LAN, VLAN, routowany, VPN, offline), numer VLAN, notatkę i oczekiwany serwer DHCP. **Punkt podłączenia** opisuje miejsce w szafie lub numer portu. Po skanie przycisk **Następny segment** odświeża karty i dopisuje kolejny skan do tego samego przeglądu (wizyty). Ponowny skan tego samego segmentu zaczyna nowy przegląd. Przegląd nieaktywny dłużej niż 24 godziny zamyka się sam. Segment pominięty w wizycie jest w porównaniu oznaczony jako „Nie sprawdzono”, a nie jako zniknięcie hostów.
+
+Pod zakresem program pokazuje, którędy system wyśle ruch: w podsieci karty, przez bramę karty, inną kartą (przycisk **Wybierz tę kartę**) albo wcale. Zakres bez trasy jest pomijany z ostrzeżeniem. Adresy innej adresacji zauważone w odpowiedziach multicast lub w tablicy ARP przełącznika program wypisuje z podpowiedzią **Dodaj zakres**. Dodanie adresu lub trasy w Windows wymaga uprawnień administratora, więc program tego nie robi.
+
+### Profile
+
+W panelu opcji wybierz profil z listy. **OT** i **IT** są stałe. **Duplikuj jako własny** tworzy kopię, którą możesz zmienić i zapisać (**Zapisz**, **Zapisz jako…**). Menu **…** zmienia nazwę, duplikuje, eksportuje, importuje i usuwa profile. Profile leżą w `%APPDATA%\nexora-scan\profile`. Profil nie zawiera community ani haseł. Przegląd zapamiętuje kopię użytego profilu.
+
+### SNMP v1, v2c i v3
+
+W **Odczyt SNMP** wpisz do pięciu community oddzielonych przecinkami. Program próbuje je po kolei, a w przeglądzie zapisuje tylko wersję i numer pozycji (np. „v2c · community #2”). **Spróbuj też SNMP v1** dodaje wersję 1. **SNMP v3** wymaga nazwy użytkownika oraz haseł co najmniej 8-znakowych: uwierzytelnianie SHA-1 lub SHA-256 i opcjonalnie prywatność AES-128. Community i hasła v3 zostają tylko w pamięci programu i nie trafiają do projektu, profilu ani dziennika.
+
 ### Skan przez VPN
 
 Gdy łączysz się z siecią zdalnie, wybierz kartę VPN. Program rozpoznaje tunel po zachowaniu karty: łącze punkt-punkt (L2TP, PPTP, SSTP, IKEv2), adres /32, kartę bez ARP (WireGuard, OpenVPN) albo kartę klienta VPN bez bramy (np. GlobalProtect, AnyConnect, FortiClient). Domyślny zakres to sieć zdalna z tablicy tras tunelu. Hosty są wykrywane pingiem, a porty, usługi i SNMP działają tak samo jak w sieci lokalnej. Przez tunel nie widać adresów MAC ani urządzeń ogłaszających się przez WS-Discovery, SSDP i mDNS. Jeśli brama VPN blokuje ping, włącz **Sprawdzaj porty także na adresach bez odpowiedzi ARP/ICMP**.
 
 Po zakończeniu skanu program dopasowuje hosty do poprzednich przeglądów po MAC, a gdy MAC jest administrowany lokalnie, po parze IP i MAC.
+
+### Przerwany skan i powiadomienie
+
+Hosty znalezione w fazie 1 pojawiają się na stronie skanu od razu, a faza 2 podaje szacowany pozostały czas. Przerwany skan wznowisz przyciskiem **Wznów** na stronie skanu albo w **Podsumowaniu**. Wznowienie dopisuje wyniki do tego samego segmentu i przeglądu. Gdy okno jest w tle, przycisk na pasku zadań miga po końcu skanu. Wyłączysz to w **Ustawienia → Powiadomienia**. Tam też zmienisz **Język interfejsu** (polski albo angielski).
 
 ## 3. Sieć
 
@@ -72,11 +90,13 @@ W **Adresach** i **Dodatkowych danych urządzenia** możesz poprawić IP, MAC, n
 
 W zakładce **Dane** uzupełnisz nazwę, rolę, lokalizację, firmware, producenta, model i notatkę. Dane ręczne mają pierwszeństwo przed wykrytymi. **Porty** są pogrupowane według stanu. **Usługi** pokazują najpierw wyniki rozpoznane. Podpowiedź przy przycisku **Pełny skan TCP** podaje szacowany czas dla jednego hosta.
 
-Zakładka **Łącza** pokazuje połączenia hosta. W **Historii** zobaczysz porównanie wybranych przeglądów oraz zdarzenia od najnowszego. Kolejne przeglądy bez zmian mają jeden wspólny wpis. Rozwiń **Skąd to wiemy**, aby sprawdzić źródła danych.
+Zakładka **Łącza** pokazuje połączenia hosta, a **Ustalenia** problemy tego hosta z bieżącego przeglądu. W **Historii** zobaczysz porównanie wybranych przeglądów oraz zdarzenia od najnowszego. Kolejne przeglądy bez zmian mają jeden wspólny wpis. Rozwiń **Skąd to wiemy**, aby sprawdzić źródła danych.
 
 Otwórz **Filtry**, aby połączyć tekst, zmianę, otwarte porty, usługę, producenta, stan pól, podsieć, MAC i obecność w przeglądzie. Host musi spełniać wszystkie wybrane warunki. Przy portach wybierz **Dowolny z** lub **Wszystkie z**. Kliknij ✕ przy warunku, aby usunąć tylko ten warunek, albo **Wyczyść**, aby usunąć wszystkie.
 
 Wybierz **Zapisz filtr…** i nadaj nazwę. Kliknij zakładkę, aby zastosować filtr. Liczba w nawiasie pokazuje liczbę pasujących hostów. Menu **…** przy własnej zakładce pozwala ją przemianować, nadpisać lub usunąć. Filtry zapisują się w bieżącym projekcie. Możesz wykluczyć porty, wskazać otwarte porty bez nazwy usługi i wybrać ręcznie przypisany rodzaj urządzenia.
+
+Kolumny listy wybierzesz prawym kliknięciem nagłówka albo z **Widok → Kolumny listy hostów**. Widok **Strefy** pokazuje segmenty i połączenia między nimi. Dwuklik strefy filtruje listę do jej hostów.
 
 Ctrl+E zapisuje tylko widoczne hosty w pojedynczym pliku CSV z nazwą filtra.
 
@@ -108,6 +128,24 @@ Otwórz historię przeglądów w prawym panelu (Ctrl+Shift+B). W zakładce **Por
 
 **Zapamiętane ustawienia**: Nexora Scan zapisuje w `%APPDATA%\nexora-scan\ustawienia.json` ostatnią kartę sieciową, zakres, profil, porty, motyw, wykonawcę raportów i ostatni folder. Program pamięta też szerokości kolumn i stan testu wyjścia. Zapytania do sterowników OT są po każdym uruchomieniu wyłączone.
 
+### Audyt przeglądu
+
+Karty przeglądu to **Podsumowanie**, **Porównanie**, **Ustalenia**, **Plan działań**, **Separacja** i **Raporty**. Przełączasz je myszą albo Ctrl+Tab i Ctrl+Shift+Tab.
+
+**Ustalenia** pokazuje problemy znalezione w danych skanu z dowodem, zaleceniem i literą obszaru z art. 21 ust. 2 NIS2. Ustalenie możesz oznaczyć jako zaakceptowane ryzyko albo fałszywy alarm (z uzasadnieniem) i dodać do planu działań. Te same ustalenia widać na karcie hosta w zakładce **Ustalenia**, z przyciskiem **Otwórz w audycie**.
+
+**Plan działań** ma odpowiedzialnego, termin, status i notatkę. Przełącznik **Wg terminu** układa otwarte działania od najbliższego terminu. Działania po terminie są oznaczone.
+
+**Separacja** sprawdza z miejsca, w którym jesteś podłączony, czy hosty innych segmentów odpowiadają. Test uruchomisz ręcznie albo automatycznie po skanie (przełącznik **Test separacji po skanie** w opcjach).
+
+**Raport przeglądu** zapisuje ZIP z `raport.pdf`, `przeglad.json`, `ustalenia.csv`, `dzialania.csv`, `aktywa.csv`, `segmenty.csv` i `separacja.csv`, a obok plik `.sha256`. Raport dokumentuje stan techniczny w chwili badania i stanowi materiał dowodowy. Nie jest potwierdzeniem zgodności z UKSC/NIS2.
+
+Jeśli szablon wymaga pól rejestru zasobów, **Podsumowanie** pokazuje liczbę hostów z brakami i przycisk **Pokaż na liście**. Ten sam warunek jest w filtrach jako **Rejestr zasobów**.
+
+### Szablony
+
+Kreator nowego projektu proponuje szablony wbudowane i własne. **Plik → Zapisz projekt jako szablon…** zapisuje segmenty, profil i test separacji bieżącego projektu. **Plik → Importuj szablon…** i **Eksportuj szablon projektu…** przenoszą szablony między komputerami jako `.json`. Szablon nie zawiera haseł ani community SNMP.
+
 ## 6. Skróty
 
 | Klawisz | Działanie |
@@ -122,6 +160,7 @@ Otwórz historię przeglądów w prawym panelu (Ctrl+Shift+B). W zakładce **Por
 | ↑ / ↓, Home / End | Wybierz hosta na liście w drzewie |
 | Shift + strzałki | Przesuń węzeł na mapie lub zmień szerokość kolumny na jej krawędzi |
 | F10 | Przejdź do menu Plik i otwórz je Enterem |
+| Ctrl+Tab / Ctrl+Shift+Tab | Następna lub poprzednia karta przeglądu |
 | F1 | Pomoc |
 | F5 | Skanuj na stronie Skan |
 | Ctrl+M | Wskaż element do przeniesienia, potem folder docelowy |

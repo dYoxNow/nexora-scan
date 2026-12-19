@@ -9,7 +9,7 @@ use std::{
 };
 use uuid::Uuid;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Limits {
     pub per_second: u32,
     pub hosts: usize,

@@ -66,7 +66,7 @@ fn tcp_probes_read_recorded_answers() {
         (
             "tls",
             443,
-            "TLS 1.2 · CN cam-01.local, samopodpisany, ważny do 2036-12-14",
+            "TLS 1.2 · ECDHE_RSA_AES_128_GCM_SHA256 · CN cam-01.local, samopodpisany, ważny do 2036-12-14, klucz RSA 1024",
         ),
         ("rtsp", 554, "RTSP 200 · Hipcam RealServer/V1.0"),
         ("sip", 5060, "SIP 200 · Asterisk PBX 18.10.0"),

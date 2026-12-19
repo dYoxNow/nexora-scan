@@ -3,7 +3,8 @@ use windows_sys::Win32::Storage::FileSystem::*;
 mod net;
 pub(crate) mod project_crypto;
 mod scan_net;
-pub use net::{cards, neighbors};
+pub(crate) mod snmp_crypto;
+pub use net::{best_route, cards, neighbors};
 pub use scan_net::WindowsNet;
 
 /// Move within one volume without replacing any destination, even in a race.
@@ -102,6 +103,42 @@ pub fn documents_dir() -> Option<std::path::PathBuf> {
     };
     unsafe { CoTaskMemFree(raw.cast_const().cast::<core::ffi::c_void>()) };
     path.filter(|p| p.is_absolute())
+}
+
+/// Czy proces działa z podniesionym tokenem (administrator). Tylko raport: program niczego
+/// nie wymaga ani nie podnosi. `None`, gdy nie udało się odczytać tokenu.
+pub fn is_elevated() -> Option<bool> {
+    use windows_sys::Win32::{
+        Foundation::CloseHandle,
+        Security::{GetTokenInformation, TOKEN_ELEVATION, TOKEN_QUERY, TokenElevation},
+        System::Threading::{GetCurrentProcess, OpenProcessToken},
+    };
+    let mut token = ptr::null_mut();
+    // SAFETY: the pseudo-handle of the current process is valid, `token` receives a real handle.
+    if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token) } == 0 {
+        return None;
+    }
+    let mut info = TOKEN_ELEVATION { TokenIsElevated: 0 };
+    let mut size = 0u32;
+    // SAFETY: the buffer is a TOKEN_ELEVATION of the stated size; the token is closed below.
+    let ok = unsafe {
+        GetTokenInformation(
+            token,
+            TokenElevation,
+            (&raw mut info).cast(),
+            std::mem::size_of::<TOKEN_ELEVATION>() as u32,
+            &mut size,
+        )
+    };
+    unsafe { CloseHandle(token) };
+    (ok != 0).then_some(info.TokenIsElevated != 0)
+}
+
+/// Czy język interfejsu Windows użytkownika jest polski (główny identyfikator 0x15).
+pub fn ui_language_is_polish() -> bool {
+    // SAFETY: bez argumentów, zwraca identyfikator języka.
+    let id = unsafe { windows_sys::Win32::Globalization::GetUserDefaultUILanguage() };
+    id & 0x3ff == 0x15
 }
 
 pub fn utc_offset_seconds() -> i32 {

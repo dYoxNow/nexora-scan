@@ -8,12 +8,17 @@ pub mod fake;
 #[cfg(test)]
 pub(crate) mod fixture;
 pub mod icmp;
+pub mod ipv6;
 pub mod oui;
 pub mod plan;
 pub mod probes;
+pub mod profiles;
 pub mod rate;
+pub mod route;
 pub mod runner;
+pub mod separation;
 pub mod service;
+pub mod snmp_access;
 pub mod snmp_walk;
 pub mod tcp;
 

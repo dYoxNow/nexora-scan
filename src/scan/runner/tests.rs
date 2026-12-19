@@ -1156,3 +1156,333 @@ fn manual_ot_check_rejects_empty_choice() {
     }
     assert!(net.packets().is_empty());
 }
+
+fn tunnel() -> Adapter {
+    Adapter {
+        if_type: 23,
+        kind: "VPN".into(),
+        ips: vec!["10.9.0.5/32".into()],
+        gateways: Vec::new(),
+        no_arp: true,
+        routes: vec!["10.20.30.0/24".into()],
+        ..card()
+    }
+}
+
+#[test]
+fn hosts_without_icmp_are_found_by_tcp_reset_and_late_pings() {
+    let p = ScanPlan {
+        profile: Profile::OtSafe,
+        ranges: vec!["10.20.30.1-10.20.30.3".into()],
+        tcp_ports: vec![80, 502],
+        identify: false,
+        tcp_ping: true,
+        ..ScanPlan::from_adapter(&tunnel())
+    };
+    let net = FakeNet::default()
+        // Brak ICMP, port 80 zamknięty (RST) → żywy host.
+        .with(
+            [10, 20, 30, 1],
+            FakeHost {
+                ports: [(80, PortState::Closed), (502, PortState::Open)].into(),
+                ..FakeHost::default()
+            },
+        )
+        // Gubi trzy pierwsze pingi: znaleziony w drugiej rundzie ICMP.
+        .with(
+            [10, 20, 30, 2],
+            FakeHost {
+                icmp_ttl: Some(64),
+                icmp_drop: 3,
+                ports: [(80, PortState::Filtered), (502, PortState::Filtered)].into(),
+                ..FakeHost::default()
+            },
+        );
+    let r = run_with(net, &p, &tunnel(), None);
+    assert_eq!(r.status, ScanStatus::Complete);
+    assert_eq!(
+        up(&r.events),
+        [
+            (ip([10, 20, 30, 1]), Source::Tcp),
+            (ip([10, 20, 30, 2]), Source::Icmp),
+        ]
+    );
+    assert!(open_ports(&r.events).contains(&SocketAddr::new(ip([10, 20, 30, 1]), 502)));
+    let late = r.events.iter().any(
+        |e| matches!(e, ScanEvent::HostUp { ip: a, late: true, .. } if *a == ip([10, 20, 30, 2])),
+    );
+    assert!(late);
+    let done = r
+        .events
+        .iter()
+        .find_map(|e| match e {
+            ScanEvent::DiscoveryDone { tcp, silent, .. } => Some((*tcp, *silent)),
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(done, (1, 2));
+    // The late host gets its own short port phase.
+    assert!(
+        r.net
+            .packets()
+            .iter()
+            .any(|p| p.kind == Kind::Syn && p.target == ip([10, 20, 30, 2]))
+    );
+    assert!(peak(&r.net.packets()) <= 20);
+    let scan = record(&r.events);
+    assert!(
+        scan.observations
+            .iter()
+            .any(|o| o.key == ObservationKey::Rtt)
+    );
+}
+
+#[test]
+fn rtt_is_recorded_for_icmp_but_not_for_arp() {
+    let mut p = plan(
+        Profile::ItStandard,
+        &["192.0.2.1-192.0.2.2", "198.51.100.20-198.51.100.21"],
+        &[80],
+    );
+    p.tcp_ping = true;
+    let r = run(FakeNet::lab(), &p);
+    let scan = record(&r.events);
+    let rtt: Vec<_> = scan
+        .observations
+        .iter()
+        .filter(|o| o.key == ObservationKey::Rtt)
+        .collect();
+    assert_eq!(rtt.len(), 1);
+    assert_eq!(rtt[0].value, "1");
+    assert!(
+        scan.observations
+            .iter()
+            .any(|o| o.key == ObservationKey::Attempts && o.value == "1")
+    );
+    // Bez tcp_ping zachowanie jak w 3.0: brak sond TCP dla milczących adresów.
+    let mut q = plan(Profile::OtSafe, &["198.51.100.21-198.51.100.22"], &[80]);
+    q.tcp_ping = false;
+    let r = run(FakeNet::lab(), &q);
+    assert!(!r.net.packets().iter().any(|p| p.kind == Kind::Syn));
+}
+
+#[test]
+fn ptr_names_come_from_the_card_dns_and_nxdomain_is_ignored() {
+    use crate::scan::fake::Responder;
+    use crate::scan::probes::dns;
+    let mut c = card();
+    c.dns = vec!["192.0.2.53".into()];
+    let answer = Responder::new(|q: &[u8]| {
+        let id = u16::from_be_bytes([q[0], q[1]]);
+        let name = dns::name(q, 12)?.0;
+        let octets: Vec<u8> = name
+            .split('.')
+            .take(4)
+            .filter_map(|p| p.parse().ok())
+            .collect();
+        let ip = std::net::Ipv4Addr::new(octets[3], octets[2], octets[1], octets[0]);
+        Some(if octets[0] == 1 {
+            dns::tests::ptr_reply(id, ip, "plc-01.zaklad.local", 0)
+        } else {
+            dns::tests::ptr_reply(id, ip, "", 3)
+        })
+    });
+    let net = FakeNet::lab().with(
+        [192, 0, 2, 53],
+        FakeHost {
+            mac: Some([0, 0x1b, 0x1b, 0, 0, 0x53]),
+            udp: [(53, answer)].into(),
+            ..FakeHost::default()
+        },
+    );
+    let mut p = plan(Profile::OtSafe, &["192.0.2.1-192.0.2.2"], &[80]);
+    p.dns_names = true;
+    let r = run_with(net, &p, &c, None);
+    let names: Vec<_> = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Observed {
+                ip, value, source, ..
+            } if *source == Source::Dns => Some((*ip, value.clone())),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        names,
+        [(ip([192, 0, 2, 1]), "plc-01.zaklad.local".to_owned())]
+    );
+    let queries = r
+        .net
+        .packets()
+        .iter()
+        .filter(|p| p.kind == Kind::Udp && p.port == 53)
+        .count();
+    assert_eq!(queries, 2, "one query per host, no retries");
+    assert!(peak(&r.net.packets()) <= 20);
+    let mut off = p.clone();
+    off.dns_names = false;
+    let r = run_with(FakeNet::lab(), &off, &c, None);
+    assert!(!r.net.packets().iter().any(|p| p.port == 53));
+}
+
+#[test]
+fn silent_range_behind_the_gateway_is_explained() {
+    // 192.0.2.1 is the gateway in the lab; nothing answers in 203.0.113.0/29.
+    let p = plan(Profile::OtSafe, &["203.0.113.1-203.0.113.6"], &[80]);
+    let r = run(FakeNet::lab(), &p);
+    assert!(warnings(&r.events).contains(&Warning::SilentBehindGateway {
+        range: "203.0.113.1-203.0.113.6".into(),
+        gateway: ip([192, 0, 2, 1]),
+    }));
+    // A range with an answer gives no such warning.
+    let p = plan(Profile::OtSafe, &["198.51.100.20-198.51.100.21"], &[80]);
+    let r = run(FakeNet::lab(), &p);
+    assert!(
+        !warnings(&r.events)
+            .iter()
+            .any(|w| matches!(w, Warning::SilentBehindGateway { .. }))
+    );
+}
+
+#[test]
+fn foreign_addresses_from_multicast_replies_are_listed() {
+    let mut net = FakeNet::lab();
+    net.discovery.insert(
+        5353,
+        vec![(SocketAddr::new(ip([192, 168, 1, 10]), 5353), b"x".to_vec())],
+    );
+    let mut p = plan(Profile::OtSafe, &["192.0.2.1-192.0.2.2"], &[80]);
+    p.identify = true;
+    let r = run(net, &p);
+    let foreign: Vec<_> = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Foreign { ip, via } => Some((*ip, *via)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(foreign, [(ip([192, 168, 1, 10]), "mDNS")]);
+    let mut recorder = Recorder::new(Scan::new(0, ScanStatus::Interrupted));
+    r.events.iter().for_each(|e| recorder.push(e));
+    assert_eq!(recorder.foreign.len(), 1);
+}
+
+#[test]
+fn operator_udp_ports_report_open_and_closed_but_skip_ot_without_query() {
+    use crate::scan::fake::Responder;
+    let mut net = site();
+    let plc = net.hosts.get_mut(&ip([192, 0, 2, 10])).unwrap();
+    plc.udp.insert(9999, Responder::fixed(b"hello"));
+    plc.udp.insert(9997, Responder::new(|_| None));
+    plc.udp.insert(47808, Responder::fixed(b"bacnet"));
+    let mut p = identifying(OtOptions::default());
+    p.udp_ports = vec![9999, 9998, 9997, 47808, 2222];
+    let r = run(net, &p);
+    let udp: Vec<(u16, PortState)> = r
+        .events
+        .iter()
+        .filter_map(|e| match e {
+            ScanEvent::Service {
+                target,
+                proto: "udp",
+                state,
+                ..
+            } if target.ip() == ip([192, 0, 2, 10]) => Some((target.port(), *state)),
+            _ => None,
+        })
+        .collect();
+    assert!(udp.contains(&(9999, PortState::Open)), "{udp:?}");
+    assert!(udp.contains(&(9998, PortState::Closed)), "{udp:?}");
+    assert!(!udp.iter().any(|(port, _)| *port == 9997), "{udp:?}");
+    let packets = r.net.packets();
+    assert!(
+        !packets
+            .iter()
+            .any(|p| p.kind == Kind::Udp && [47808, 2222].contains(&p.port)),
+        "porty OT po UDP bez włączonego zapytania"
+    );
+    assert!(peak(&packets) <= 20);
+}
+
+fn snmp_site(community: &'static str) -> FakeNet {
+    use crate::scan::fake::Responder;
+    use crate::scan::snmp_walk::agent::{Mib, answer, put};
+    let mut mib = Mib::new();
+    put(
+        &mut mib,
+        &[1, 3, 6, 1, 2, 1, 1, 1, 0],
+        &[],
+        0x04,
+        b"Router OS",
+    );
+    put(&mut mib, &[1, 3, 6, 1, 2, 1, 1, 5, 0], &[], 0x04, b"gw-1");
+    let mut net = site();
+    let gw = net.hosts.get_mut(&ip([192, 0, 2, 1])).unwrap();
+    gw.udp.insert(
+        161,
+        Responder::new(move |req| answer(&mib, community.as_bytes(), req)),
+    );
+    net
+}
+
+fn snmp_access_of(scan: &Scan) -> Vec<String> {
+    scan.observations
+        .iter()
+        .filter(|o| o.key == crate::model::ObservationKey::SnmpAccess)
+        .map(|o| o.value.clone())
+        .collect()
+}
+
+#[test]
+fn snmp_tries_communities_in_order_and_records_only_the_position() {
+    let mut p = identifying(OtOptions::default());
+    p.snmp.communities = vec!["zla".into(), "tajna-nazwa".into(), "public".into()];
+    let r = run(snmp_site("tajna-nazwa"), &p);
+    let scan = record(&r.events);
+    assert_eq!(snmp_access_of(&scan), vec!["v2c · community #2".to_owned()]);
+    let all = format!("{:?}", scan.observations);
+    assert!(!all.contains("tajna-nazwa"), "community w danych skanu");
+    let packets = r.net.packets();
+    assert!(peak(&packets) <= 20);
+}
+
+#[test]
+fn snmp_v1_is_used_only_when_listed_and_labelled() {
+    use crate::scan::plan::SnmpVersion;
+    let mut p = identifying(OtOptions::default());
+    p.snmp.versions = vec![SnmpVersion::V1];
+    let r = run(snmp_site("public"), &p);
+    assert_eq!(
+        snmp_access_of(&record(&r.events)),
+        vec!["v1 · community #1".to_owned()]
+    );
+}
+
+#[test]
+fn snmp_wrong_community_reports_nothing_and_does_not_break_the_scan() {
+    let r = run(snmp_site("inna"), &identifying(OtOptions::default()));
+    assert_eq!(r.status, ScanStatus::Complete);
+    assert!(snmp_access_of(&record(&r.events)).is_empty());
+}
+
+#[test]
+fn dhcp_server_of_the_card_is_recorded_without_any_dhcp_packet() {
+    let mut c = card();
+    c.dhcp = "192.0.2.1".into();
+    let p = plan(Profile::OtSafe, &["192.0.2.1-192.0.2.2"], &[80]);
+    let r = run_with(FakeNet::lab(), &p, &c, None);
+    let scan = record(&r.events);
+    assert!(
+        scan.observations
+            .iter()
+            .any(|o| o.key == crate::model::ObservationKey::Protocol
+                && o.value == "DHCP serwer"
+                && o.source == Source::Dhcp)
+    );
+    assert!(
+        r.net.packets().iter().all(|p| ![67, 68].contains(&p.port)),
+        "program nie wysyła DHCP"
+    );
+}

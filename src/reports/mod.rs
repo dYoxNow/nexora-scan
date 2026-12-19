@@ -5,6 +5,7 @@ pub(crate) mod mark;
 pub mod offline;
 pub mod pages;
 pub mod pdf;
+pub mod review;
 mod typeface;
 pub use pages::{Op, Page, Paper};
 pub use pdf::pdf;

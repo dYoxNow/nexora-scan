@@ -1,0 +1,12 @@
+id	os	kind	conditions	reason
+sys-windows	Windows	-	os~(?i)windows	opis systemu (SNMP) wskazuje Windows
+sys-linux	Linux	-	os~(?i)\blinux\b|ubuntu|debian|centos|red hat	opis systemu (SNMP) wskazuje Linux
+sys-netdev	System urządzenia sieciowego	network	os~(?i)cisco ios|junos|routeros|procurve|comware|fortios|aruba|mikrotik|switch	opis systemu (SNMP) wskazuje urządzenie sieciowe
+ssh-linux	Linux	-	svc~(?i)openssh[^\n]{0,40}(ubuntu|debian|el[0-9])	baner SSH wskazuje Linux
+http-iis	Windows	server	svc~(?i)microsoft-iis|microsoft-httpapi	nagłówek serwera HTTP wskazuje Windows
+cam-vendor	Kamera IP	camera	port:554+vendor~(?i)hikvision|dahua|axis|hanwha|uniview	RTSP i producent kamer
+ot-controller	Sterownik	controller	port:502,102,44818,2404,20000	otwarty port protokołu OT
+printer	Drukarka	printer	port:9100,631	otwarty port drukowania
+win-ports	Windows	-	port:445+port:3389+ttl:128	SMB, RDP i TTL 128
+unix-ports	Linux/Unix	-	port:22+ttl:64	SSH i TTL 64
+netdev-snmp	System urządzenia sieciowego	network	snmp+ttl:255	SNMP i TTL 255

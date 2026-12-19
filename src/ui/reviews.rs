@@ -177,10 +177,21 @@ impl App {
                         p.text,
                     );
                     let source = r.scan.imports.first().map_or(&r.scan.profile, |f| &f.name);
+                    let parts = self.project.visit_at(i).map(|v| v.scans.len()).unwrap_or(1);
+                    let open = self.project.visit_at(i).is_some_and(|v| v.is_open());
+                    let line = if parts > 1 || open {
+                        format!(
+                            "{} hostów · {parts} skan(ów){} · {source}",
+                            r.hosts.len(),
+                            if open { " · otwarty" } else { "" }
+                        )
+                    } else {
+                        format!("{} hostów · {source}", r.hosts.len())
+                    };
                     painter.text(
                         rect.left_center() + vec2(24., 10.),
                         egui::Align2::LEFT_CENTER,
-                        format!("{} hostów · {source}", r.hosts.len()),
+                        line,
                         FontId::proportional(12.),
                         p.muted,
                     );
@@ -266,6 +277,19 @@ impl App {
                 });
                 ui.add_space(4.);
             }
+            ui.horizontal(|ui| {
+                ui.add_sized(
+                    [150., 36.],
+                    egui::Label::new(Text::new("Raport przeglądu").color(p.text)),
+                );
+                if ui
+                    .add_enabled(saved, theme::primary(&p, "ZIP + SHA-256"))
+                    .on_hover_text("Raport PDF oraz ustalenia, plan działań, segmenty, separacja i rejestr zasobów w CSV i JSON. Raport dokumentuje stan, nie stwierdza zgodności.")
+                    .clicked()
+                {
+                    self.action(Self::make_review_report);
+                }
+            });
             if !saved {
                 theme::caption(
                     &p,
@@ -280,27 +304,41 @@ impl App {
 
     pub(super) fn reviews(&mut self, ui: &mut Ui) {
         let p = self.p;
-        theme::segmented(
-            &p,
-            ui,
-            &mut self.workspace.reports,
-            &[(false, "Porównanie"), (true, "Raporty")],
-            238.,
-        );
+        let mut tab = if self.workspace.reports {
+            audit::ReviewTab::Reports
+        } else {
+            self.workspace.review_tab
+        };
+        let bar = ui.available_width().min(760.);
+        if theme::segmented(&p, ui, &mut tab, &audit::ReviewTab::ALL, bar) {
+            self.workspace.reports = tab == audit::ReviewTab::Reports;
+            if !self.workspace.reports {
+                self.workspace.review_tab = tab;
+            }
+        }
         ui.add_space(6.);
         ui.horizontal_top(|ui| {
             let rest = ui.available_width();
             ui.vertical(|ui| {
                 ui.set_width(rest);
                 ScrollArea::vertical()
-                    .id_salt(("comparison", self.workspace.reports))
+                    .id_salt(("comparison", tab as u8))
                     .show(ui, |ui| {
                         ui.set_width(rest - 2.);
                         self.comparison_fields(ui);
+                        match tab {
+                            audit::ReviewTab::Summary => return self.summary_tab(ui),
+                            audit::ReviewTab::Findings => return self.findings_tab(ui),
+                            audit::ReviewTab::Actions => return self.actions_tab(ui),
+                            audit::ReviewTab::Separation => return self.separation_tab(ui),
+                            _ => {}
+                        }
                         if self.workspace.reports {
                             ui.add(
                                 egui::TextEdit::singleline(&mut self.operator)
                                     .min_size(vec2(0., theme::FIELD_H))
+                                    .margin(egui::Margin::ZERO)
+                                    .align(egui::Align2::LEFT_CENTER)
                                     .desired_width(ui.available_width())
                                     .hint_text("Wykonawca raportu"),
                             );
@@ -408,9 +446,67 @@ impl App {
                 .size(13.)
                 .color(p.muted),
         );
-        if let Some((a, b)) = self.history(ui) {
-            self.select_pair(a, b);
+        let height = ui.available_height();
+        let details = self.visit_details(ui);
+        ui.allocate_ui(
+            vec2(ui.available_width(), (height - details).max(60.)),
+            |ui| {
+                if let Some((a, b)) = self.history(ui) {
+                    self.select_pair(a, b);
+                }
+            },
+        );
+    }
+
+    /// Skany przeglądu B z segmentem, czasem i stanem. Zwraca zajętą wysokość.
+    fn visit_details(&mut self, ui: &mut Ui) -> f32 {
+        let p = self.p;
+        let Some(v) = self.project.visit_at(self.current).cloned() else {
+            return 0.;
+        };
+        if v.scans.len() < 2 && !v.is_open() {
+            return 0.;
         }
+        let top = ui.cursor().top();
+        theme::card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.label(Text::new(&v.name).font(bold(14.)));
+            ui.label(Text::new(v.purpose.label_pl()).size(12.).color(p.muted));
+            for id in &v.scans {
+                let Some(r) = self.project.scans.iter().find(|r| r.scan.id == *id) else {
+                    continue;
+                };
+                let note = v
+                    .meta
+                    .scans
+                    .get(id)
+                    .map(|n| n.attachment.as_str())
+                    .filter(|n| !n.is_empty())
+                    .map(|n| format!(" · {n}"))
+                    .unwrap_or_default();
+                ui.label(
+                    Text::new(format!(
+                        "{} · {} · {} · {} hostów{note}",
+                        self.segment_name(*id),
+                        local(r.scan.started),
+                        super::scan::status_text(r.scan.status),
+                        r.hosts.len()
+                    ))
+                    .size(12.)
+                    .color(p.text),
+                );
+            }
+            if v.is_open()
+                && ui
+                    .add(ghost(&p, "Zamknij przegląd"))
+                    .on_hover_text("Następny skan rozpocznie nowy przegląd")
+                    .clicked()
+            {
+                self.action(Self::close_visit);
+            }
+        });
+        ui.add_space(6.);
+        ui.cursor().top() - top
     }
 }
 

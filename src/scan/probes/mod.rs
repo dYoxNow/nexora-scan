@@ -5,6 +5,7 @@ pub mod ber;
 pub mod dns;
 pub mod it;
 pub mod ot;
+pub mod snmpv3;
 pub mod tls;
 pub mod udp;
 pub mod web;

@@ -1,0 +1,37 @@
+{
+  "v": 1,
+  "id": "biuro",
+  "name": "Biuro",
+  "description": "Komputery, drukarki, Wi-Fi i serwery plików.",
+  "builtin": true,
+  "profile_id": "it",
+  "segments": [
+    {
+      "name": "Sieć biurowa",
+      "kind": "lan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": true
+    },
+    {
+      "name": "Goście",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": true
+    }
+  ],
+  "separation_test": true,
+  "required_asset_fields": [
+    "owner"
+  ],
+  "rule_overrides": {},
+  "report_sections": [
+    "ustalenia",
+    "plan",
+    "aktywa",
+    "separacja",
+    "zmiany"
+  ],
+  "extra_tcp_ports": []
+}

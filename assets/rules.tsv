@@ -1,0 +1,26 @@
+id	severity	nis2	title	recommendation
+telnet	high	B,H	Telnet otwarty	Wyłącz Telnet i użyj SSH. Jeśli to niemożliwe, ogranicz dostęp do zarządzania listą adresów.
+ftp	medium	H	FTP bez szyfrowania	Zastąp FTP przez SFTP lub FTPS. Hasła i dane przechodzą jawnym tekstem.
+http_no_https	medium	H	HTTP bez HTTPS	Włącz HTTPS z ważnym certyfikatem albo ogranicz dostęp do panelu do sieci zarządzania.
+tls_legacy	high	H	Serwer akceptuje TLS 1.0 lub 1.1	Wyłącz TLS 1.0 i 1.1, zostaw TLS 1.2 i 1.3.
+cert_expired	high	H	Certyfikat wygasły	Wymień certyfikat na ważny.
+cert_expiring	medium	H	Certyfikat wygasa w ciągu 30 dni	Zaplanuj wymianę certyfikatu.
+cert_selfsigned	low	H	Certyfikat samopodpisany	Użyj certyfikatu z zaufanego urzędu lub wewnętrznej PKI.
+rsa_weak	medium	H	Klucz RSA krótszy niż 2048 bitów	Wygeneruj klucz co najmniej 2048-bitowy (zalecane 3072).
+rdp_no_nla	high	I,B	RDP bez uwierzytelniania na poziomie sieci (NLA)	Włącz NLA i ogranicz RDP do sieci zarządzania lub VPN.
+smb_old	high	E,B	SMB 1 lub 2.0.2	Wyłącz SMB 1 i stare dialekty, wymagaj SMB 3 z podpisywaniem.
+snmp_community	high	I,H	SNMP v1/v2c odpowiada na community	Przejdź na SNMPv3 i zmień community domyślne.
+snmp_no_v3	info	H	SNMP bez v3	Skonfiguruj SNMPv3 z uwierzytelnianiem i szyfrowaniem.
+mqtt_open	high	I	MQTT bez uwierzytelniania	Wymagaj uwierzytelniania i TLS na brokerze.
+redis_open	critical	I	Redis bez hasła	Ustaw hasło, ogranicz nasłuch do localhost lub sieci zarządzania.
+vnc_open	medium	I	VNC dostępny w sieci	Sprawdź hasło, tunelowanie i ogranicz dostęp do sieci zarządzania.
+ot_from_it	high	I,B	Usługa OT widoczna z segmentu zdalnego lub routowanego	Odseparuj sieć OT zaporą, zezwól tylko na wskazane połączenia.
+mgmt_http	medium	I,H	Panel urządzenia sieciowego na HTTP	Włącz HTTPS dla panelu zarządzania.
+winbox	high	I	Winbox lub API MikroTik otwarte	Ogranicz usługi zarządzania do zaufanych adresów albo wyłącz je.
+smart_install	critical	E,B	Cisco Smart Install (4786) otwarte	Wyłącz Smart Install (no vstack).
+remote_tool	medium	D,I	Wykryto narzędzie zdalnego dostępu	Potwierdź, że dostęp jest autoryzowany, zarządzany i ma uwierzytelnianie wieloskładnikowe.
+multi_segment	high	I,B	Urządzenie łączy segmenty sieci	Zweryfikuj, czy łączenie segmentów jest zamierzone i objęte filtrowaniem.
+no_separation	high	B,I	Brak separacji między segmentami	Wprowadź filtrowanie ruchu między segmentami zaporą.
+egress_open	high	B,I	Dostęp do Internetu z sieci	Zablokuj wyjście do Internetu z sieci OT, dopuszczając tylko uzasadniony ruch.
+dhcp_unexpected	high	B,I	Nieoczekiwany serwer DHCP	Sprawdź serwer DHCP i włącz DHCP snooping na przełącznikach.
+vuln	high	E	Znana podatność w wersji oprogramowania	Zainstaluj aktualizację producenta. Wersja nie potwierdza podatności, sprawdź to.

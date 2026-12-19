@@ -393,6 +393,52 @@ impl NetApi for WindowsNet {
         Ok(replies)
     }
 
+    fn udp_discover6(
+        &self,
+        if_index: u32,
+        group: SocketAddr,
+        payload: &[u8],
+        window: Duration,
+        cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
+        let socket = udp_socket(SocketAddr::new(
+            IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            0,
+        ))?;
+        socket.set_multicast_if_v6(if_index)?;
+        socket.set_multicast_hops_v6(1)?;
+        socket.set_multicast_loop_v6(false)?;
+        let mut to = group;
+        if let SocketAddr::V6(v6) = &mut to {
+            v6.set_scope_id(if_index);
+        }
+        socket.send_to(payload, &SockAddr::from(to))?;
+        let deadline = Instant::now() + window;
+        let mut replies = Vec::new();
+        while !cancelled() && Instant::now() < deadline && replies.len() < 1024 {
+            match receive(&socket) {
+                Ok(Some(reply)) => replies.push(reply),
+                Ok(None) => {}
+                Err(e) if e.raw_os_error() == Some(WSAECONNRESET) => {}
+                Err(e) => return Err(e),
+            }
+        }
+        Ok(replies)
+    }
+
+    fn ipv6_neighbors(&self, luid: u64) -> Vec<std::net::Ipv6Addr> {
+        super::neighbors(luid)
+            .map(|rows| {
+                rows.into_iter()
+                    .filter_map(|(ip, _)| match ip {
+                        IpAddr::V6(v6) => Some(v6),
+                        _ => None,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
     fn link_up(&self, luid: u64) -> bool {
         let mut row = MIB_IF_ROW2 {
             InterfaceLuid: NET_LUID_LH { Value: luid },

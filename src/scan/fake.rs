@@ -85,6 +85,7 @@ pub struct FakeNet {
     pub unplug_after: Option<usize>,
     pub discovery: BTreeMap<u16, Vec<(SocketAddr, Vec<u8>)>>,
     pub route: Vec<Ipv4Addr>,
+    pub neighbors6: Vec<std::net::Ipv6Addr>,
     log: Arc<Mutex<Log>>,
 }
 
@@ -98,6 +99,7 @@ impl Default for FakeNet {
             unplug_after: None,
             discovery: BTreeMap::new(),
             route: Vec::new(),
+            neighbors6: Vec::new(),
             log: Arc::default(),
         }
     }
@@ -381,6 +383,23 @@ impl NetApi for FakeNet {
             .get(&group.port())
             .cloned()
             .unwrap_or_default())
+    }
+
+    fn udp_discover6(
+        &self,
+        _if_index: u32,
+        group: SocketAddr,
+        payload: &[u8],
+        _window: Duration,
+        _cancelled: &dyn Fn() -> bool,
+    ) -> io::Result<Vec<(SocketAddr, Vec<u8>)>> {
+        self.call();
+        self.log_payload(Kind::Multicast, group, payload);
+        Ok(Vec::new())
+    }
+
+    fn ipv6_neighbors(&self, _luid: u64) -> Vec<std::net::Ipv6Addr> {
+        self.neighbors6.clone()
     }
 
     fn icmp_hop(

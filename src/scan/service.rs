@@ -196,6 +196,7 @@ pub fn identify(
     source: IpAddr,
     target: SocketAddr,
     ot: &OtOptions,
+    legacy_tls: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> Option<Identified> {
     let port = target.port();
@@ -224,6 +225,25 @@ pub fn identify(
     }
     let mut id = result.unwrap_or_else(|| unknown(&s.last, port, ot));
     id.attempts = attempts;
+    // Sprawdzenie starych wersji TLS: osobne połączenie z ClientHello TLS 1.0, tylko gdy
+    // port mówi TLS i profil na to pozwala. Mieści się w budżecie portu.
+    if legacy_tls
+        && id.probe == "tls"
+        && !id.detail.contains("TLS 1.0")
+        && !id.detail.contains("TLS 1.1")
+        && !cancelled()
+        && Instant::now() < s.deadline
+    {
+        s.closed = false;
+        s.last.clear();
+        if let Some(v) = probes::tls::accepts_legacy(&mut s) {
+            let name = probes::tls::version_name(v);
+            id.detail = format!("{} · akceptuje {name}", id.detail);
+            id.fields
+                .push((ObservationKey::Tls, format!("legacy_tls {}", &name[4..])));
+        }
+        s.close();
+    }
     Some(id)
 }
 

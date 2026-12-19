@@ -20,10 +20,18 @@ pub enum Phase {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Warning {
-    ProxyArp { mac: Mac, addresses: usize },
+    ProxyArp {
+        mac: Mac,
+        addresses: usize,
+    },
     Tarpit,
     NoRoute,
     GatewayUnreachable(IpAddr),
+    /// Zakres za bramą bez żadnej odpowiedzi: brama może nie znać tej sieci.
+    SilentBehindGateway {
+        range: String,
+        gateway: IpAddr,
+    },
     Io(String),
 }
 
@@ -49,6 +57,25 @@ pub enum ScanEvent {
         via: Source,
         ttl: Option<u8>,
         gateway: Option<IpAddr>,
+        /// Czas odpowiedzi ICMP albo do SYN-ACK/RST; brak dla ARP.
+        rtt_ms: Option<u32>,
+        /// Liczba prób ICMP do pierwszej odpowiedzi.
+        attempts: Option<u32>,
+        /// Wykryty w drugiej rundzie ICMP, po skanie portów.
+        late: bool,
+        at: i64,
+    },
+    /// Koniec fazy wykrywania (faza 1 skanu dwufazowego).
+    DiscoveryDone {
+        hosts: usize,
+        /// Odpowiedzi ICMP lub ARP w pierwszej próbie.
+        direct: usize,
+        /// Odpowiedzi dopiero przy ponowieniu ICMP.
+        retried: usize,
+        /// Wykryte przez TCP (SYN-ACK lub RST).
+        tcp: usize,
+        silent: usize,
+        seconds: u64,
         at: i64,
     },
     Port {
@@ -68,6 +95,19 @@ pub enum ScanEvent {
         at: i64,
     },
     EgressCheck(String),
+    /// Adres spoza podsieci karty widoczny w odpowiedziach (inna adresacja w segmencie L2).
+    Foreign {
+        ip: IpAddr,
+        via: &'static str,
+    },
+    /// Pojedyncza obserwacja hosta spoza sond usług (PTR, DHCP, podpowiedzi).
+    Observed {
+        ip: IpAddr,
+        key: ObservationKey,
+        value: String,
+        source: Source,
+        at: i64,
+    },
     /// Wynik ręcznego sprawdzenia jednej pary port/protokół OT.
     OtChecked {
         target: SocketAddr,
@@ -125,6 +165,12 @@ impl CheckResult {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum Stage {
+    /// Wykrywanie przez TCP dla tylu milczących adresów.
+    TcpPing(usize),
+    /// Zapytania PTR do DNS karty dla tylu hostów.
+    Dns(usize),
+    /// Druga runda ICMP znalazła tyle hostów; krótki skan ich portów.
+    Late(usize),
     Multicast,
     Tcp(usize),
     Udp {
@@ -140,6 +186,10 @@ pub struct Recorder {
     hosts: BTreeMap<IpAddr, Host>,
     switches: crate::domain::Register,
     pub warnings: Vec<(Option<IpAddr>, Warning)>,
+    /// Inne adresacje widoczne w segmencie: adres i źródło (mDNS, ARP przełącznika…).
+    pub foreign: BTreeMap<IpAddr, &'static str>,
+    /// MAC sąsiadów IPv6 z tablicy systemu (B8), do połączenia z hostami IPv4.
+    pub v6_macs: BTreeMap<IpAddr, Mac>,
 }
 
 impl Recorder {
@@ -149,6 +199,8 @@ impl Recorder {
             hosts: BTreeMap::new(),
             switches: crate::domain::Register::default(),
             warnings: Vec::new(),
+            foreign: BTreeMap::new(),
+            v6_macs: BTreeMap::new(),
         }
     }
 
@@ -226,7 +278,14 @@ impl Recorder {
         match event {
             ScanEvent::Started { at, .. } => self.scan.started = *at,
             ScanEvent::HostUp {
-                ip, mac, via, at, ..
+                ip,
+                mac,
+                via,
+                at,
+                rtt_ms,
+                attempts,
+                ttl,
+                ..
             } => {
                 let host_id = self.host(*ip, *at);
                 let mut observe = |key, value: String| {
@@ -241,6 +300,15 @@ impl Recorder {
                 observe(ObservationKey::Ip, ip.to_string());
                 if let Some(mac) = mac {
                     observe(ObservationKey::Mac, arp::format(mac));
+                }
+                if let Some(rtt) = rtt_ms {
+                    observe(ObservationKey::Rtt, rtt.to_string());
+                }
+                if let Some(n) = attempts {
+                    observe(ObservationKey::Attempts, n.to_string());
+                }
+                if let Some(t) = ttl {
+                    observe(ObservationKey::Ttl, t.to_string());
                 }
             }
             ScanEvent::Port { target, state, at } => {
@@ -321,7 +389,36 @@ impl Recorder {
                     }),
                 }
             }
+            ScanEvent::Observed {
+                ip,
+                key,
+                value,
+                source,
+                at,
+            } => {
+                let known = self.hosts.contains_key(ip);
+                let host_id = self.host(*ip, *at);
+                if !known {
+                    self.scan.observations.push(Observation {
+                        host_id,
+                        source: *source,
+                        key: ObservationKey::Ip,
+                        value: ip.to_string(),
+                        at: *at,
+                    });
+                }
+                self.scan.observations.push(Observation {
+                    host_id,
+                    source: *source,
+                    key: *key,
+                    value: value.clone(),
+                    at: *at,
+                });
+            }
             ScanEvent::Warning { ip, warning } => self.warnings.push((*ip, warning.clone())),
+            ScanEvent::Foreign { ip, via } => {
+                self.foreign.entry(*ip).or_insert(via);
+            }
             ScanEvent::Egress {
                 station,
                 report,
@@ -361,13 +458,135 @@ impl Recorder {
                 }
             }
             ScanEvent::Progress { .. }
+            | ScanEvent::DiscoveryDone { .. }
             | ScanEvent::Stage(_)
             | ScanEvent::EgressCheck(_)
             | ScanEvent::OtChecked { .. } => {}
         }
     }
 
-    pub fn finish(self) -> (Scan, Vec<Host>) {
+    pub fn finish(mut self) -> (Scan, Vec<Host>) {
+        self.merge_ipv6_by_mac();
         (self.scan, self.hosts.into_values().collect())
+    }
+
+    /// Sąsiad IPv6 z tym samym MAC co host IPv4 to ten sam host (B8): jego obserwacje,
+    /// usługi i łącza przechodzą do hosta IPv4, a lista hostów ma jeden wiersz z oboma adresami.
+    fn merge_ipv6_by_mac(&mut self) {
+        let mac_of = |obs: &[Observation], id: Uuid| {
+            obs.iter()
+                .find(|o| o.host_id == id && o.key == ObservationKey::Mac)
+                .map(|o| o.value.to_ascii_lowercase())
+                .filter(|m| !m.is_empty())
+        };
+        let mut v4: BTreeMap<String, Uuid> = BTreeMap::new();
+        for (ip, host) in &self.hosts {
+            if ip.is_ipv4()
+                && let Some(mac) = mac_of(&self.scan.observations, host.id)
+            {
+                v4.entry(mac).or_insert(host.id);
+            }
+        }
+        let mut moved: BTreeMap<Uuid, Uuid> = BTreeMap::new();
+        let mut gone = Vec::new();
+        for (ip, host) in &self.hosts {
+            if ip.is_ipv6()
+                && let Some(target) = mac_of(&self.scan.observations, host.id)
+                    .or_else(|| {
+                        self.v6_macs
+                            .get(ip)
+                            .map(|m| arp::format(m).to_ascii_lowercase())
+                    })
+                    .and_then(|mac| v4.get(&mac).copied())
+            {
+                moved.insert(host.id, target);
+                gone.push((*ip, host.last_seen));
+            }
+        }
+        if moved.is_empty() {
+            return;
+        }
+        for (ip, seen) in gone {
+            if let Some(h) = self.hosts.remove(&ip)
+                && let Some(target) = moved.get(&h.id)
+                && let Some(t) = self.hosts.values_mut().find(|t| t.id == *target)
+            {
+                t.last_seen = t.last_seen.max(seen);
+            }
+        }
+        let remap = |id: &mut Uuid| {
+            if let Some(t) = moved.get(id) {
+                *id = *t;
+            }
+        };
+        // MAC sąsiada IPv6 jest już zapisany przy hoście IPv4.
+        self.scan
+            .observations
+            .retain(|o| o.key != ObservationKey::Mac || !moved.contains_key(&o.host_id));
+        for o in &mut self.scan.observations {
+            remap(&mut o.host_id);
+        }
+        for svc in &mut self.scan.services {
+            remap(&mut svc.host_id);
+        }
+        for l in &mut self.scan.links {
+            remap(&mut l.a_host);
+            remap(&mut l.b_host);
+        }
+    }
+}
+
+#[cfg(test)]
+mod merge_tests {
+    use super::*;
+
+    fn up(ip: &str, mac: Option<Mac>) -> ScanEvent {
+        ScanEvent::HostUp {
+            ip: ip.parse().unwrap(),
+            mac,
+            via: Source::Windows,
+            ttl: None,
+            gateway: None,
+            rtt_ms: None,
+            attempts: None,
+            late: false,
+            at: 10,
+        }
+    }
+
+    #[test]
+    fn ipv6_neighbour_joins_the_ipv4_host_with_the_same_mac() {
+        let mac = [0, 0x1b, 0x1b, 1, 2, 3];
+        let mut r = Recorder::new(Scan::new(1, ScanStatus::Complete));
+        r.push(&up("192.0.2.10", Some(mac)));
+        r.push(&up("fe80::21b:1bff:fe01:203", Some(mac)));
+        r.push(&up("fe80::1", Some([0, 0x1b, 0x1b, 9, 9, 9])));
+        r.push(&up("192.0.2.11", None));
+        let other = [0, 0x1b, 0x1b, 4, 5, 6];
+        r.push(&up("192.0.2.12", Some(other)));
+        r.push(&up("2001:db8::12", None));
+        r.v6_macs.insert("2001:db8::12".parse().unwrap(), other);
+        let (scan, hosts) = r.finish();
+        assert_eq!(hosts.len(), 4, "IPv6 bez pary w IPv4 zostaje osobno");
+        let paired = Uuid::new_v5(&scan.id, b"192.0.2.12");
+        assert!(
+            scan.observations
+                .iter()
+                .any(|o| o.host_id == paired && o.value == "2001:db8::12")
+        );
+        let v4 = Uuid::new_v5(&scan.id, b"192.0.2.10");
+        let ips: Vec<&str> = scan
+            .observations
+            .iter()
+            .filter(|o| o.host_id == v4 && o.key == ObservationKey::Ip)
+            .map(|o| o.value.as_str())
+            .collect();
+        assert_eq!(ips, ["192.0.2.10", "fe80::21b:1bff:fe01:203"]);
+        let macs = scan
+            .observations
+            .iter()
+            .filter(|o| o.host_id == v4 && o.key == ObservationKey::Mac)
+            .count();
+        assert_eq!(macs, 1);
     }
 }

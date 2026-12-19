@@ -105,10 +105,10 @@ fn views_render_in_every_theme_and_preserve_project_isolation() -> Result<()> {
                 assert!(frame(&mut app, &ctx, size) > 0);
             }
             if page == 1 {
-                app.view = if app.view == View::L3 {
-                    View::L2
-                } else {
-                    View::L3
+                app.view = match app.view {
+                    View::L3 => View::L2,
+                    View::L2 => View::Zones,
+                    View::Zones => View::L3,
                 };
             }
             if page == 2 {
@@ -713,6 +713,18 @@ fn old_column_widths_follow_their_fields_once() {
 }
 
 #[test]
+fn scan_notification_setting_persists_and_defaults_on() {
+    let mut app = App::default();
+    app.restore_prefs("{}");
+    assert!(!app.audit.notify_off);
+    app.audit.notify_off = true;
+    let json = app.prefs_json();
+    let mut other = App::default();
+    other.restore_prefs(&json);
+    assert!(other.audit.notify_off);
+}
+
+#[test]
 fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
     for size in [vec2(1040., 640.), vec2(1366., 768.), vec2(1920., 1080.)] {
         let ctx = egui::Context::default();
@@ -727,6 +739,7 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             (Some(1), 4),
             (Some(1), 2),
             (Some(0), 3),
+            (Some(0), 5),
             (None, 0),
         ] {
             a.table_state.collapse();
@@ -770,6 +783,41 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             assert!(a.table_state.rendered > 0);
         }
     }
+}
+
+#[test]
+fn host_card_lists_findings_of_that_host() {
+    let ctx = egui::Context::default();
+    let mut a = App::default();
+    a.show_sample().unwrap();
+    a.jump(1);
+    let findings = a.findings_of(a.current);
+    let Some(f) = findings.first() else {
+        panic!("przykładowy projekt powinien mieć ustalenia");
+    };
+    let title = f.title.clone();
+    a.table_state.focus(f.host);
+    a.table_state.tab = 5;
+    let size = vec2(1366., 768.);
+    frame(&mut a, &ctx, size);
+    let mut out = ctx.run_ui(
+        egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
+            ..Default::default()
+        },
+        |ui| a.shell(ui),
+    );
+    out.textures_delta.clear();
+    let texts: Vec<String> = out
+        .shapes
+        .iter()
+        .filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+            _ => None,
+        })
+        .collect();
+    assert!(texts.iter().any(|t| t == &title), "{texts:?}");
+    assert!(texts.iter().any(|t| t == "Otwórz w audycie"));
 }
 
 #[test]
@@ -973,4 +1021,263 @@ fn archive_names_are_checked_before_writing() {
     assert!(state::check_name(&"ą".repeat(80)).is_ok());
     assert!(state::check_name(&"ą".repeat(81)).is_err());
     assert!(state::check_length(&PathBuf::from("a".repeat(241))).is_err());
+}
+
+fn host_scan(ip: &str, mac: &str, started: i64) -> Scan {
+    let mut s = Scan::new(started, crate::model::ScanStatus::Complete);
+    s.ranges = vec!["192.168.1.0/24".into()];
+    s.finished = Some(started + 5);
+    let id = Uuid::new_v4();
+    for (key, value) in [
+        (crate::model::ObservationKey::Ip, ip),
+        (crate::model::ObservationKey::Mac, mac),
+    ] {
+        s.observations.push(crate::model::Observation {
+            host_id: id,
+            source: crate::model::Source::Arp,
+            key,
+            value: value.into(),
+            at: started,
+        });
+    }
+    s
+}
+
+#[test]
+fn scan_keeps_profile_snapshot_and_segments_build_one_review() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("wizyta.nexora");
+    drop(Store::create(&path, "Wizyta")?);
+    let mut app = App::default();
+    app.open(path.clone())?;
+    let mut profile = crate::scan::profiles::builtin("ot")
+        .unwrap()
+        .duplicate("Farma PV");
+    app.profiles.running = Some(profile.clone());
+    let a = crate::segments::Segment::new("Hala A", crate::segments::SegmentKind::Lan);
+    let b = crate::segments::Segment::new("Hala B", crate::segments::SegmentKind::Vlan);
+    app.project.segments.extend([a.clone(), b.clone()]);
+    app.segment.pick = Some(a.id);
+    let first = host_scan("192.168.1.10", "00:11:22:00:00:01", 100);
+    let first_id = first.id;
+    app.finish_review(first);
+    app.segment.pick = Some(b.id);
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:02", 200));
+    assert_eq!(app.project.reviews.len(), 1, "two segments, one review");
+    assert_eq!(app.project.reviews[0].hosts.len(), 2);
+    assert_eq!(app.project.scans.len(), 2);
+    // Second scan of the same segment starts a new review.
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:02", 300));
+    assert_eq!(app.project.reviews.len(), 2);
+    profile.limits.per_second = 5;
+    let key = format!("scan.{first_id}.profile");
+    let mut again = App::default();
+    again.open(path)?;
+    assert_eq!(again.project.reviews.len(), 2);
+    assert_eq!(again.project.segments.len(), 2);
+    assert_eq!(again.project.segment_of(first_id), a.id);
+    let saved = again.project.db.as_ref().unwrap().meta(&key)?.unwrap();
+    let snapshot: crate::scan::profiles::ScanProfile = serde_json::from_str(&saved)?;
+    assert_eq!(snapshot.name, "Farma PV");
+    assert_eq!(snapshot.limits.per_second, 20);
+    assert!(!saved.contains("community"));
+    Ok(())
+}
+
+#[test]
+fn legacy_project_opens_in_main_segment_with_same_comparison() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("stary.nexora");
+    let mut db = Store::create(&path, "Stary")?;
+    let samples = state::sample(&std::sync::atomic::AtomicBool::new(false))?;
+    for r in &samples {
+        db.save_scan(&r.scan, &r.hosts)?;
+    }
+    drop(db);
+    let mut app = App::default();
+    app.open(path)?;
+    assert_eq!(app.project.reviews.len(), samples.len());
+    assert!(
+        app.project
+            .segments
+            .iter()
+            .any(|s| s.id == crate::segments::MAIN)
+    );
+    assert!(app.project.visits.iter().all(|v| !v.is_open()));
+    let expected = crate::diff::diff(&samples[0], &samples[1]);
+    let now = crate::diff::diff(&app.project.reviews[0], &app.project.reviews[1]);
+    assert_eq!(now.added, expected.added);
+    assert_eq!(now.missing, expected.missing);
+    assert_eq!(now.unchecked, expected.unchecked);
+    assert_eq!(now.changed, expected.changed);
+    Ok(())
+}
+
+#[test]
+fn snmp_secrets_stay_out_of_settings_and_profile() {
+    let mut a = App {
+        cards: vec![lab_card()],
+        ..Default::default()
+    };
+    a.community = "tajna-community".into();
+    a.profiles.snmp_v3 = true;
+    a.profiles.v3_user = "audytor".into();
+    a.profiles.v3_auth_pass = "haslo-uwierzytelniania".into();
+    a.profiles.v3_priv_pass = "haslo-prywatnosci".into();
+    let saved = a.settings_json();
+    let profile = serde_json::to_string(&a.current_profile().unwrap()).unwrap();
+    for text in [&saved, &profile] {
+        for secret in ["tajna-community", "audytor", "haslo-"] {
+            assert!(!text.contains(secret), "{secret} w zapisanych danych");
+        }
+    }
+    assert!(saved.contains("snmp_v3"));
+    let plan = a.plan().unwrap().0;
+    assert_eq!(plan.snmp.communities, vec!["tajna-community".to_owned()]);
+    assert!(
+        plan.snmp
+            .versions
+            .contains(&crate::scan::plan::SnmpVersion::V3)
+    );
+    assert!(!format!("{:?}", plan.snmp).contains("haslo-"));
+}
+
+#[test]
+fn consent_is_asked_once_per_visit_and_saved_in_the_visit() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("zgoda.nexora");
+    drop(Store::create(&path, "Zakład")?);
+    let mut app = App::default();
+    app.open(path.clone())?;
+    assert!(app.consent_needed());
+    app.segment.consent_given = true;
+    app.segment.consent_at = Some(1234);
+    app.segment.order_no = " ZL/7 ".into();
+    assert!(!app.consent_needed());
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 100));
+    let visit = &app.project.visits[0];
+    assert!(visit.meta.consent);
+    assert_eq!(visit.meta.consent_at, Some(1234));
+    assert_eq!(visit.meta.order_no, "ZL/7");
+    assert_eq!(visit.meta.client, "Zakład");
+    assert!(!visit.meta.app_version.is_empty());
+    // Otwarta wizyta ze zgodą: bez ponownego pytania, nawet w nowej sesji.
+    app.segment.consent_given = false;
+    assert!(!app.consent_needed());
+    let mut again = App::default();
+    again.open(path)?;
+    assert!(again.project.visits[0].meta.consent);
+    Ok(())
+}
+
+#[test]
+fn decisions_and_actions_persist_and_reconcile_with_new_reviews() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("audyt.nexora");
+    drop(Store::create(&path, "Zakład")?);
+    let mut app = App::default();
+    app.open(path.clone())?;
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 100));
+    app.project.actions.add_manual("Wymienić przełącznik", 5);
+    app.save_actions()?;
+    let key = "telnet.00000000-0000-0000-0000-000000000001.23".to_owned();
+    app.audit.note = "  zaakceptowano w zleceniu  ".into();
+    app.decide(&key, crate::findings::DecisionState::Accepted)?;
+    assert_eq!(app.project.decisions[&key].note, "zaakceptowano w zleceniu");
+    let mut again = App::default();
+    again.open(path)?;
+    assert_eq!(again.project.actions.items.len(), 1);
+    assert!(again.project.decisions.contains_key(&key));
+    again.undo_decision(&key)?;
+    assert!(again.project.decisions.is_empty());
+    Ok(())
+}
+
+#[test]
+fn finished_scan_opens_the_summary_with_numbers_matching_the_review() -> Result<()> {
+    let mut app = App::default();
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 100));
+    assert_eq!(app.workspace.review_tab, super::audit::ReviewTab::Summary);
+    assert!(!app.workspace.reports);
+    let s = app.build_summary();
+    assert_eq!(s.hosts, app.project.reviews[app.current].hosts.len());
+    assert_eq!(s.per_segment.iter().map(|(_, n)| n).sum::<usize>(), s.hosts);
+    assert_eq!(s.findings(), app.findings_of(app.current).len());
+    let notice = app.audit.notice.take().context("brak powiadomienia")?;
+    assert!(notice.starts_with("Skan zakończony: "));
+    assert!(notice.contains(&format!("{} ", s.hosts)));
+    Ok(())
+}
+
+#[test]
+fn template_sets_profile_segments_and_planned_visit_and_is_remembered() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("szablon.nexora");
+    drop(Store::create(&path, "Zakład")?);
+    let mut app = App::default();
+    app.open(path.clone())?;
+    app.wizard.start(0);
+    assert!(app.wizard_visible());
+    let t = crate::templates::find("zaklad-przemyslowy", &[]).context("brak szablonu")?;
+    app.apply_template(&t);
+    assert_eq!(app.preset, super::scan::Preset::Ot);
+    assert_eq!(app.project.segments.len(), t.segments.len());
+    // Drugie zastosowanie nie dubluje segmentów.
+    app.apply_template(&t);
+    assert_eq!(app.project.segments.len(), t.segments.len());
+    app.wizard.next();
+    app.wizard.next();
+    app.wizard.next();
+    assert_eq!(app.wizard.step, 2);
+    app.wizard.back();
+    assert_eq!(app.wizard.step, 1);
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 100));
+    let visit = &app.project.visits[0];
+    assert_eq!(visit.planned_segments.len(), t.segments.len() + 1);
+    assert_eq!(visit.template_id.as_deref(), Some("zaklad-przemyslowy"));
+    let mut again = App::default();
+    again.open(path)?;
+    assert_eq!(
+        again.project.template.as_ref().map(|t| t.id.as_str()),
+        Some("zaklad-przemyslowy")
+    );
+    again.wizard.off = true;
+    again.wizard.start(0);
+    assert!(!again.wizard.active);
+    Ok(())
+}
+
+#[test]
+fn intro_is_shown_until_closed_once_and_can_be_reopened() {
+    let mut app = App::default();
+    app.restore_prefs("{}");
+    assert!(!app.intro.seen);
+    app.intro.show();
+    assert!(app.intro.open);
+    app.intro.close();
+    assert!(!app.intro.open && app.intro.seen);
+    let mut again = App::default();
+    again.restore_prefs(&app.prefs_json());
+    assert!(again.intro.seen);
+    again.intro.show();
+    assert!(again.intro.open && again.intro.page == 0);
+}
+
+#[test]
+fn interrupted_scan_resumes_in_the_same_visit_and_then_counts_as_done() -> Result<()> {
+    let mut app = App::default();
+    let mut first = host_scan("192.168.1.10", "00:11:22:00:00:01", 100);
+    first.status = crate::model::ScanStatus::Interrupted;
+    app.finish_review(first);
+    assert!(app.resumable().is_some());
+    assert_eq!(app.build_summary().interrupted, 1);
+    app.resume_scan()?;
+    assert!(app.segment.resume);
+    assert_eq!(app.range, "192.168.1.0/24");
+    app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", 200));
+    assert_eq!(app.project.visits.len(), 1);
+    assert_eq!(app.project.visits[0].scans.len(), 2);
+    assert!(app.resumable().is_none());
+    assert_eq!(app.build_summary().interrupted, 0);
+    Ok(())
 }

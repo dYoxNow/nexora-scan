@@ -233,18 +233,116 @@ impl Project {
     pub(super) fn read(db: Store, path: PathBuf) -> Result<Self> {
         let site = db.site()?;
         let known = db.hosts()?;
-        let mut reviews = vec![];
+        let mut scans = vec![];
+        let mut scan_segments = BTreeMap::new();
         for id in db.scans()? {
-            reviews.push(Review::new(db.load_scan(id)?, &known));
+            scans.push(Review::new(db.load_scan(id)?, &known));
+            let segment =
+                crate::segments::of_scan(db.meta(&crate::segments::scan_key(id))?.as_deref());
+            scan_segments.insert(id, segment);
         }
         let versions = db.baselines()?;
-        Ok(Self {
+        let segments = crate::segments::parse(db.meta(crate::segments::META)?.as_deref());
+        let visits = crate::visits::parse(db.meta(crate::visits::META)?.as_deref());
+        let decisions = db
+            .meta_prefix("finding.")?
+            .into_iter()
+            .filter_map(|(k, v)| {
+                Some((
+                    k.strip_prefix("finding.")?.to_owned(),
+                    serde_json::from_str(&v).ok()?,
+                ))
+            })
+            .collect();
+        let actions = crate::actions::Actions::parse(db.meta(crate::actions::META)?.as_deref());
+        let template = crate::templates::project_copy(db.meta(crate::templates::META)?.as_deref());
+        let mut project = Self {
             site,
             path,
+            decisions,
+            actions,
             db: Some(db),
-            reviews,
+            scans,
             versions,
-        })
+            segments,
+            visits,
+            scan_segments,
+            template,
+            ..Default::default()
+        };
+        project.rebuild();
+        Ok(project)
+    }
+
+    /// Projekt zbudowany z gotowych przeglądów (testy): każdy przegląd jest skanem.
+    pub(super) fn normalize(&mut self) {
+        if self.scans.is_empty() && !self.reviews.is_empty() {
+            self.scans = std::mem::take(&mut self.reviews);
+        }
+        self.rebuild();
+    }
+
+    pub(super) fn segment_of(&self, scan: Uuid) -> Uuid {
+        self.scan_segments
+            .get(&scan)
+            .copied()
+            .unwrap_or(crate::segments::MAIN)
+    }
+
+    /// Odtwarza wizyty i przeglądy złożone po zmianie skanów lub wizyt.
+    pub(super) fn rebuild(&mut self) {
+        self.visits = crate::visits::assign(&self.scans, std::mem::take(&mut self.visits));
+        let pairs: Vec<(&crate::model::Scan, Uuid)> = self
+            .scans
+            .iter()
+            .map(|r| (&r.scan, self.segment_of(r.scan.id)))
+            .collect();
+        crate::segments::ensure_main(&mut self.segments, &pairs);
+        let mut reviews = Vec::new();
+        let mut ids = Vec::new();
+        for v in self.visits.iter().filter(|v| !v.scans.is_empty()) {
+            let parts: Vec<&Review> = v
+                .scans
+                .iter()
+                .filter_map(|id| self.scans.iter().find(|r| r.scan.id == *id))
+                .collect();
+            reviews.push(crate::visits::merged(v, &parts, |id| self.segment_of(id)));
+            ids.push(v.id);
+        }
+        self.reviews = reviews;
+        self.review_visits = ids;
+    }
+
+    pub(super) fn visit_at(&self, review: usize) -> Option<&crate::visits::Visit> {
+        let id = self.review_visits.get(review)?;
+        self.visits.iter().find(|v| v.id == *id)
+    }
+
+    /// Zapisuje segmenty, wizyty i przypisania skanów w tabeli meta.
+    pub(super) fn save_structure(&mut self) -> Result<()> {
+        let Some(db) = self.db.as_mut() else {
+            return Ok(());
+        };
+        if db.is_read_only() {
+            return Ok(());
+        }
+        db.set_meta(
+            crate::segments::META,
+            &crate::segments::to_json(&self.segments),
+        )?;
+        db.set_meta(crate::visits::META, &crate::visits::to_json(&self.visits))?;
+        if let Some(t) = &self.template {
+            db.set_meta(crate::templates::META, &t.to_json()?)?;
+        }
+        for (scan, segment) in &self.scan_segments {
+            if *segment != crate::segments::MAIN {
+                let key = crate::segments::scan_key(*scan);
+                if db.meta(&key)?.as_deref() != Some(segment.to_string().as_str()) {
+                    db.set_meta(&key, &segment.to_string())?;
+                }
+            }
+        }
+        Ok(())
     }
     #[cfg(test)]
     pub(super) fn sample() -> Result<Self> {
@@ -254,6 +352,7 @@ impl Project {
             db: None,
             reviews: sample(&AtomicBool::new(false))?,
             versions: vec![],
+            ..Default::default()
         })
     }
     pub(super) fn locked(&self) -> bool {
@@ -275,6 +374,7 @@ impl App {
             self.workspace.keys.remove(&project.path);
         }
         self.project = project;
+        self.project.normalize();
         self.ot = OtOptions::default();
         self.ot_ports.clear();
         self.history.clear();
@@ -359,6 +459,7 @@ impl App {
         }
         self.map = Map::from_review(now);
         self.rows.extend(hosts::rows(now, &self.delta));
+        self.fill_audit_columns();
         self.table_state.sort(&mut self.rows);
     }
 
@@ -406,6 +507,7 @@ impl App {
         }
         self.replace(Project::read(db.protect(&path, password)?, path)?);
         self.legacy = None;
+        self.wizard.start(0);
         Ok(())
     }
 

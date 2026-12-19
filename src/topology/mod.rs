@@ -14,6 +14,7 @@ pub enum View {
     #[default]
     L3,
     L2,
+    Zones,
 }
 #[derive(Clone, Debug, Serialize, Deserialize, Default, PartialEq, Eq)]
 pub struct Node {

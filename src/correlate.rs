@@ -25,6 +25,18 @@ struct Identity {
     conflict: bool,
 }
 
+/// Segment dopasowania: przypisanie skanu do segmentu projektu (obserwacja źródła Windows)
+/// ma pierwszeństwo przed segmentem z importu. Ręczne pole „Segment” w karcie hosta jest
+/// tylko opisem i nie wpływa na dopasowanie.
+fn segment_scope(e: &crate::classify::Evidence<'_>) -> String {
+    e.observations
+        .iter()
+        .find(|o| o.key == ObservationKey::Segment && o.source == Source::Windows)
+        .map(|o| o.value.trim())
+        .unwrap_or_else(|| e.first(ObservationKey::Segment))
+        .to_ascii_lowercase()
+}
+
 fn identities(scan: &Scan) -> BTreeMap<Uuid, Identity> {
     use ObservationKey::*;
     let mut by_mac: BTreeMap<_, BTreeSet<IpAddr>> = BTreeMap::new();
@@ -32,7 +44,7 @@ fn identities(scan: &Scan) -> BTreeMap<Uuid, Identity> {
     let mut records = BTreeMap::new();
     for (id, e) in index(scan) {
         let mut item = Identity {
-            scope: (e.first(Segment).to_ascii_lowercase(), e.first(Vlan).into()),
+            scope: (segment_scope(&e), e.first(Vlan).into()),
             ips: e.values(Ip).filter_map(|s| s.parse().ok()).collect(),
             routed: !e.first(RoutedVia).is_empty(),
             ..Default::default()

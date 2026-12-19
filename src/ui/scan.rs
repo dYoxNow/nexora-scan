@@ -36,6 +36,10 @@ pub(super) struct Live {
     ot_tcp: Vec<&'static str>,
     ports: Vec<u16>,
     sample: (Instant, u64),
+    /// Faza wykrywania zakończona (hosty widoczne przed końcem skanu).
+    pub discovered: bool,
+    /// Początek fazy 2 (porty i usługi), do szacowania pozostałego czasu.
+    pub phase2: Option<Instant>,
 }
 
 impl Live {
@@ -56,6 +60,24 @@ impl Live {
             Phase::Services => (0.92, 0.99),
         };
         self.progress = self.progress.max(from + (to - from) * f);
+    }
+
+    /// Pozostały czas fazy 2 w minutach, z rzeczywistego tempa (E3).
+    pub fn remaining_minutes(&self) -> Option<u64> {
+        let since = self.phase2?.elapsed().as_secs_f32();
+        if self.phase != Phase::Ports || self.done == 0 || self.total <= self.done {
+            return None;
+        }
+        let per = since / self.done as f32;
+        Some(((per * (self.total - self.done) as f32) / 60.).ceil() as u64)
+    }
+
+    /// Linia stanu fazy 2: „Faza 2: porty i usługi · ~N min”.
+    pub fn phase2_line(&self) -> String {
+        match self.remaining_minutes() {
+            Some(m) => format!("Faza 2: porty i usługi · ~{} min", m.max(1)),
+            None => "Faza 2: porty i usługi · szacuję czas…".into(),
+        }
     }
 
     pub fn phase_label(&self) -> &'static str {
@@ -379,6 +401,9 @@ impl Terminal {
             }
             Stage::Switches(n) => self.begin(&format!("snmp-walk bridge --switches {n}")),
             Stage::Egress => self.begin("egress-test"),
+            Stage::TcpPing(n) => self.begin(&format!("tcp-ping --silent {n}")),
+            Stage::Dns(n) => self.begin(&format!("dns-ptr --hosts {n}")),
+            Stage::Late(n) => self.begin(&format!("icmp-retry --found {n} · tcp-connect")),
         }
     }
 
@@ -483,6 +508,9 @@ fn warning_text(w: &Warning, ip: Option<IpAddr>) -> String {
         Warning::GatewayUnreachable(gw) => {
             format!("Brama {gw} nie odpowiada na ARP. Adresy za bramą pominięto.")
         }
+        Warning::SilentBehindGateway { range, gateway } => format!(
+            "{range}: brak odpowiedzi przez bramę {gateway}. Brama może nie znać tej sieci."
+        ),
         Warning::Io(e) => format!("{at}{e}"),
     }
 }
@@ -544,7 +572,7 @@ fn ot_char(c: char) -> bool {
     c.is_ascii_digit() || matches!(c, ',' | ' ')
 }
 
-fn parse_ot_ports(text: &str) -> Result<Vec<u16>> {
+pub(super) fn parse_ot_ports(text: &str) -> Result<Vec<u16>> {
     ensure!(
         text.chars().all(ot_char),
         "Dozwolone są cyfry, przecinki i spacje."
@@ -609,7 +637,7 @@ fn ot_flags(o: &mut OtOptions) -> [&mut bool; 13] {
     ]
 }
 
-const OT_KEYS: [&str; 13] = [
+pub(super) const OT_KEYS: [&str; 13] = [
     "modbus", "sunspec", "s7", "mms", "opc_ua", "iec104", "dnp3", "enip", "bacnet", "fins", "fox",
     "knx", "coap",
 ];
@@ -653,7 +681,7 @@ impl App {
         Ok(())
     }
 
-    fn reset_range(&mut self) {
+    pub(super) fn reset_range(&mut self) {
         self.range = self
             .cards
             .get(self.card)
@@ -695,7 +723,7 @@ impl App {
         Ok(vec![format!("{from}-{to}")])
     }
 
-    fn set_preset(&mut self, preset: Preset) {
+    pub(super) fn set_preset(&mut self, preset: Preset) {
         self.preset = preset;
         match preset {
             Preset::Ot => self.profile = Profile::OtSafe,
@@ -724,6 +752,14 @@ impl App {
             "assume_up": self.assume_up,
             "snmp": self.snmp,
             "egress": self.egress,
+            "profile_id": self.profiles.id,
+            "udp": self.profiles.udp_ports,
+            "tcp_ping": self.profiles.tcp_ping,
+            "dns_names": self.profiles.dns_names,
+            "legacy_tls": self.profiles.legacy_tls,
+            "separation": self.profiles.separation,
+            "snmp_v1": self.profiles.snmp_v1,
+            "snmp_v3": self.profiles.snmp_v3,
         })
         .to_string()
     }
@@ -789,6 +825,28 @@ impl App {
         if let Some(value) = v["egress"].as_bool() {
             self.egress = value;
         }
+        let pr = &mut self.profiles;
+        pr.udp_ports = v["udp"].as_str().unwrap_or_default().to_owned();
+        pr.tcp_ping = v["tcp_ping"].as_bool().unwrap_or(true);
+        pr.dns_names = v["dns_names"].as_bool().unwrap_or(true);
+        pr.legacy_tls = v["legacy_tls"]
+            .as_bool()
+            .unwrap_or(self.preset == Preset::It);
+        pr.snmp_v1 = v["snmp_v1"].as_bool().unwrap_or(false);
+        pr.snmp_v3 = v["snmp_v3"].as_bool().unwrap_or(false);
+        pr.separation = v["separation"]
+            .as_bool()
+            .unwrap_or(self.preset == Preset::It);
+        let id = v["profile_id"].as_str().unwrap_or_default();
+        pr.id = if pr.list.iter().any(|p| p.id == id) {
+            id.to_owned()
+        } else {
+            match self.preset {
+                Preset::Ot => crate::scan::profiles::OT.into(),
+                Preset::It => crate::scan::profiles::IT.into(),
+                Preset::Custom => crate::scan::profiles::UNSAVED.into(),
+            }
+        };
     }
 
     fn evidence(&self, card: &Adapter, ipv6: bool) -> Ipv6Evidence {
@@ -807,7 +865,7 @@ impl App {
         evidence
     }
 
-    fn plan(&self) -> Result<(ScanPlan, Adapter, Ipv6Evidence)> {
+    pub(super) fn plan(&self) -> Result<(ScanPlan, Adapter, Ipv6Evidence)> {
         let card = self
             .cards
             .get(self.card)
@@ -843,15 +901,40 @@ impl App {
         } else {
             vec![]
         };
+        let communities: Vec<String> = self
+            .community
+            .split([',', ';'])
+            .map(str::trim)
+            .filter(|c| !c.is_empty())
+            .map(str::to_owned)
+            .collect();
+        ensure!(
+            communities.len() <= crate::scan::plan::MAX_COMMUNITIES,
+            "Najwyżej {} community SNMP.",
+            crate::scan::plan::MAX_COMMUNITIES
+        );
+        let v3 = self.profiles.credentials();
+        if self.snmp
+            && let Some(c) = &v3
+        {
+            c.validate().map_err(|e| anyhow::anyhow!(e))?;
+        }
         plan.snmp = crate::scan::plan::Snmp {
             enabled: self.snmp,
-            community: if self.community.trim().is_empty() {
-                "public".into()
+            communities: if communities.is_empty() {
+                vec!["public".into()]
             } else {
-                self.community.trim().into()
+                communities
             },
+            versions: self.profiles.versions(),
+            v3,
         };
         plan.egress = self.egress && self.profile != Profile::PassiveOnly;
+        plan.tcp_ping = self.profiles.tcp_ping;
+        plan.dns_names = self.profiles.dns_names;
+        plan.legacy_tls = self.profiles.legacy_tls;
+        plan.udp_ports = super::profiles::parse_udp(&self.profiles.udp_ports)?;
+        plan.ipv6_neighbors = true;
         if let Some(ip) = self.full_tcp {
             plan.ranges = vec![ip.to_string()];
             plan.full_tcp = vec![ip];
@@ -862,7 +945,7 @@ impl App {
         Ok((plan, card, evidence))
     }
 
-    fn scope(&self) -> Result<ScopeSummary> {
+    pub(super) fn scope(&self) -> Result<ScopeSummary> {
         let (plan, card, evidence) = self.plan()?;
         plan.validate(&card, &evidence)
     }
@@ -898,9 +981,27 @@ impl App {
         );
         ensure!(!self.busy(), "Skan już trwa.");
         self.scan_project().map_err(anyhow::Error::msg)?;
+        if self.consent_needed() {
+            self.segment.consent_dialog = true;
+            return Ok(());
+        }
         let planned = self.plan();
         self.full_tcp = None;
-        let (plan, card, evidence) = planned?;
+        let (mut plan, card, evidence) = planned?;
+        let routes = self.route_status(&card, &plan.ranges);
+        let (reachable, skipped) = crate::scan::route::split(&routes, &plan.ranges);
+        ensure!(
+            !reachable.is_empty(),
+            "Żaden zakres nie jest osiągalny z tej karty. Wybierz inną kartę albo zakres."
+        );
+        for r in &skipped {
+            self.term.push(
+                Tone::Warn,
+                format!("uwaga  {r}: brak trasy z tej karty, zakres pominięty"),
+            );
+        }
+        plan.ranges = reachable;
+        self.segment.skipped = skipped;
         let api: Arc<dyn crate::scan::api::NetApi> = Arc::new(crate::system::WindowsNet);
         let handle = match crate::scan::start(api, &plan, &card, &evidence) {
             Ok(h) => h,
@@ -955,7 +1056,11 @@ impl App {
             .map(|p| p.addr().to_string())
             .unwrap_or_default();
         scan.ranges.clone_from(&plan.ranges);
-        scan.profile = profile_label(plan.profile).into();
+        self.profiles.running = self.current_profile().ok();
+        scan.profile = match &self.profiles.running {
+            Some(p) if !p.builtin && p.id != crate::scan::profiles::UNSAVED => p.name.clone(),
+            _ => profile_label(plan.profile).into(),
+        };
         for (k, v) in [
             ("assume_up", plan.assume_up),
             ("modbus", plan.ot.modbus),
@@ -983,6 +1088,9 @@ impl App {
         if let Ok(rows) = crate::system::neighbors(card.luid) {
             let at = now();
             for (ip, mac) in rows {
+                if let (IpAddr::V6(_), Some(mac)) = (ip, mac) {
+                    recorder.v6_macs.insert(ip, mac);
+                }
                 let inside = match ip {
                     IpAddr::V4(v4) => prefixes.iter().any(|n| n.contains(&v4)),
                     IpAddr::V6(_) => false,
@@ -996,6 +1104,9 @@ impl App {
                     via: Source::Windows,
                     ttl: None,
                     gateway: None,
+                    rtt_ms: None,
+                    attempts: None,
+                    late: false,
                     at,
                 });
                 self.term.push(
@@ -1032,6 +1143,8 @@ impl App {
                 .collect(),
             ports: vec![],
             sample: (Instant::now(), 0),
+            discovered: false,
+            phase2: None,
         });
         self.last = None;
         self.message.clear();
@@ -1209,6 +1322,30 @@ impl App {
                         }
                     }
                 }
+                ScanEvent::Foreign { ip, via } => {
+                    term.push_detail(Tone::Info, format!("inna adresacja {ip} ({via})"));
+                }
+                ScanEvent::Observed { ip, key, value, .. } => {
+                    let label = super::hosts::key_label(*key);
+                    term.push(Tone::Info, format!("info   {ip:<15}  {label}: {value}"));
+                }
+                ScanEvent::DiscoveryDone {
+                    direct,
+                    retried,
+                    tcp,
+                    silent,
+                    seconds,
+                    ..
+                } => {
+                    term.push(
+                        Tone::Info,
+                        format!(
+                            "└─ discover: {direct} ICMP/ARP, {retried} przy ponowieniu, {tcp} przez TCP, {silent} bez odpowiedzi, {seconds} s"
+                        ),
+                    );
+                    live.discovered = true;
+                    live.phase2 = Some(Instant::now());
+                }
                 ScanEvent::EgressCheck(check) => term.push(Tone::Info, format!("egress {check}")),
                 ScanEvent::Egress { report, .. } => {
                     let line = format!("{} · {}", report.line(), report.checks.join(" · "));
@@ -1251,6 +1388,12 @@ impl App {
         let live = self.live.take().expect("live scan");
         let seconds = live.started.elapsed().as_secs();
         let open = live.found.iter().map(|f| f.open.len()).sum();
+        self.segment.foreign = live
+            .recorder
+            .foreign
+            .iter()
+            .map(|(ip, via)| (*ip, (*via).to_owned()))
+            .collect();
         let (mut scan, _) = live.recorder.finish();
         scan.status = status;
         if scan.finished.is_none() {
@@ -1293,7 +1436,10 @@ impl App {
             );
         }
         known.extend(self.host_edits.values().cloned());
-        let r = correlate(scan, &self.project.reviews, &known);
+        let segment = self.take_segment();
+        let mut scan = scan;
+        crate::segments::tag(&mut scan, segment);
+        let r = correlate(scan, &self.project.scans, &known);
         let count = r.hosts.len();
         if let Some(db) = self.project.db.as_mut()
             && let Err(e) = db.save_scan(&r.scan, &r.hosts)
@@ -1306,7 +1452,43 @@ impl App {
             self.pending = Some(r);
             return count;
         }
-        self.project.reviews.push(r);
+        if let Some(snapshot) = self.profiles.running.take()
+            && let Some(db) = self.project.db.as_mut()
+            && let Ok(json) = serde_json::to_string(&snapshot)
+            && let Err(e) = db.set_meta(&format!("scan.{}.profile", r.scan.id), &json)
+        {
+            self.message = format!("{e:#}");
+        }
+        if let Some(db) = self.project.db.as_mut() {
+            let skipped = std::mem::take(&mut self.segment.skipped);
+            let foreign: Vec<serde_json::Value> = self
+                .segment
+                .foreign
+                .iter()
+                .map(|(ip, via)| serde_json::json!({"ip": ip, "via": via}))
+                .collect();
+            for (key, value) in [
+                ("unreachable", serde_json::json!({"v":1,"ranges":skipped})),
+                ("foreign", serde_json::json!({"v":1,"items":foreign})),
+            ] {
+                let empty = value["ranges"].as_array().is_some_and(Vec::is_empty)
+                    || value["items"].as_array().is_some_and(Vec::is_empty);
+                if !empty
+                    && let Err(e) =
+                        db.set_meta(&format!("scan.{}.{key}", r.scan.id), &value.to_string())
+                {
+                    self.message = format!("{e:#}");
+                }
+            }
+        }
+        self.attach_to_visit(r.scan.id, r.scan.started, segment);
+        self.project.scans.push(r);
+        self.project.rebuild();
+        self.reconcile_actions();
+        self.history.clear();
+        if let Err(e) = self.project.save_structure() {
+            self.message = format!("{e:#}");
+        }
         self.current = self.project.reviews.len() - 1;
         self.previous = self.current.checked_sub(1);
         self.reversed = false;
@@ -1315,6 +1497,23 @@ impl App {
         self.table_state.collapse();
         self.refresh();
         self.jump(1);
+        self.workspace.review_tab = super::audit::ReviewTab::Summary;
+        self.workspace.reports = false;
+        let sum = self.build_summary();
+        let name = crate::segments::name_of(&self.project.segments, segment);
+        self.audit.notice = Some(crate::summary::notification(
+            &name,
+            sum.hosts,
+            sum.findings(),
+            sum.high(),
+        ));
+        // C4: etap testu separacji, gdy włączony i są znane hosty innych segmentów.
+        if self.profiles.separation
+            && !self.cards.is_empty()
+            && self.separation_targets(segment).is_some()
+        {
+            self.action(Self::start_separation);
+        }
         count
     }
 
@@ -1360,9 +1559,19 @@ impl App {
             .show(ui, |ui| {
                 ui.set_width(width);
                 ui.spacing_mut().item_spacing = vec2(10., 5.);
-                self.connection_fields(ui);
-                ui.add_space(4.);
-                self.range_section(ui);
+                if self.live.as_ref().is_some_and(|l| l.discovered) {
+                    self.discovered_hosts(ui);
+                    ui.add_space(6.);
+                }
+                if self.wizard_visible() {
+                    self.wizard_card(ui);
+                } else {
+                    self.connection_fields(ui);
+                    ui.add_space(4.);
+                    self.range_section(ui);
+                    ui.add_space(4.);
+                    self.segment_field(ui);
+                }
                 Self::follow_scan_focus(ui);
             });
         let footer = egui::Rect::from_min_max(area.left_bottom() - vec2(0., 46.), area.max);
@@ -1380,6 +1589,29 @@ impl App {
                     }
                 } else {
                     ui.label(Text::new(summary).size(13.).color(p.muted));
+                    if self.live.is_none()
+                        && self.last.is_some()
+                        && self.open_visit().is_some()
+                        && ui
+                            .add(ghost(&p, "Następny segment"))
+                            .on_hover_text(
+                                "Odśwież karty i dopisz kolejny skan do bieżącego przeglądu",
+                            )
+                            .clicked()
+                    {
+                        self.action(Self::next_segment);
+                    }
+                    if self.live.is_none()
+                        && self.resumable().is_some()
+                        && ui
+                            .add(ghost(&p, "Wznów"))
+                            .on_hover_text(
+                                "Dokończ przerwany skan w tym samym segmencie i przeglądzie",
+                            )
+                            .clicked()
+                    {
+                        self.action(Self::resume_scan);
+                    }
                 }
                 ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                     if self.scan_button(ui).clicked() {
@@ -1397,6 +1629,126 @@ impl App {
                 });
             });
         });
+    }
+
+    /// Hosty znalezione w fazie 1, widoczne przed końcem skanu (E3).
+    fn discovered_hosts(&mut self, ui: &mut Ui) {
+        let p = self.p;
+        let Some(live) = &self.live else {
+            return;
+        };
+        theme::card(&p).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal(|ui| {
+                ui.label(Text::new(format!("Wykryte hosty: {}", live.found.len())).font(bold(14.)));
+                ui.label(Text::new(live.phase2_line()).size(12.5).color(p.muted));
+            });
+            ui.add_space(4.);
+            egui::ScrollArea::vertical()
+                .id_salt("discovered")
+                .max_height(180.)
+                .show(ui, |ui| {
+                    egui::Grid::new("discovered-grid")
+                        .num_columns(3)
+                        .spacing([16., 4.])
+                        .striped(true)
+                        .show(ui, |ui| {
+                            for f in &live.found {
+                                ui.label(Text::new(f.ip.to_string()).monospace());
+                                ui.label(
+                                    Text::new(
+                                        f.mac.map(crate::scan::oui::format_mac).unwrap_or_default(),
+                                    )
+                                    .monospace()
+                                    .color(p.muted),
+                                );
+                                let ports: Vec<String> =
+                                    f.open.iter().map(|(n, _)| n.to_string()).collect();
+                                ui.label(if ports.is_empty() {
+                                    "w trakcie".to_owned()
+                                } else {
+                                    ports.join(", ")
+                                });
+                                ui.end_row();
+                            }
+                        });
+                });
+        });
+    }
+
+    /// Dane dostępu SNMP. Community i hasła v3 nie są zapisywane w projekcie ani w profilu.
+    fn snmp_fields(&mut self, ui: &mut Ui, inner: f32) {
+        use crate::scan::probes::snmpv3::{AuthProto, PrivProto};
+        let p = self.p;
+        ui.horizontal(|ui| {
+            ui.label(Text::new("Community").size(13.).color(p.muted));
+            ui.add(
+                egui::TextEdit::singleline(&mut self.community)
+                    .min_size(vec2(0., theme::FIELD_H))
+                    .margin(Margin::ZERO)
+                    .align(egui::Align2::LEFT_CENTER)
+                    .desired_width((inner - 110.).max(100.))
+                    .hint_text("public, private (do 5, po przecinku)"),
+            )
+            .on_hover_text("Próbowane po kolei. Nie są zapisywane w projekcie ani w profilu.");
+        });
+        theme::switch_row(&p, ui, &mut self.profiles.snmp_v1, "Spróbuj też SNMP v1");
+        theme::switch_row(
+            &p,
+            ui,
+            &mut self.profiles.snmp_v3,
+            "SNMP v3 (użytkownik i hasła)",
+        );
+        if !self.profiles.snmp_v3 {
+            return;
+        }
+        let pr = &mut self.profiles;
+        let width = (inner - 150.).max(100.);
+        let field = |ui: &mut Ui, label: &str, text: &mut String, secret: bool| {
+            ui.horizontal(|ui| {
+                ui.label(Text::new(label).size(13.).color(p.muted));
+                ui.add(
+                    egui::TextEdit::singleline(text)
+                        .min_size(vec2(0., theme::FIELD_H))
+                        .margin(Margin::ZERO)
+                        .align(egui::Align2::LEFT_CENTER)
+                        .password(secret)
+                        .desired_width(width),
+                );
+            });
+        };
+        field(ui, "Użytkownik", &mut pr.v3_user, false);
+        ui.horizontal(|ui| {
+            ui.label(Text::new("Uwierzytelnianie").size(13.).color(p.muted));
+            egui::ComboBox::from_id_salt("snmp-auth")
+                .selected_text(pr.v3_auth.label())
+                .show_ui(ui, |ui| {
+                    for a in [AuthProto::None, AuthProto::Sha1, AuthProto::Sha256] {
+                        ui.selectable_value(&mut pr.v3_auth, a, a.label());
+                    }
+                });
+        });
+        if pr.v3_auth != AuthProto::None {
+            field(ui, "Hasło", &mut pr.v3_auth_pass, true);
+            ui.horizontal(|ui| {
+                ui.label(Text::new("Prywatność").size(13.).color(p.muted));
+                egui::ComboBox::from_id_salt("snmp-priv")
+                    .selected_text(pr.v3_priv.label())
+                    .show_ui(ui, |ui| {
+                        for a in [PrivProto::None, PrivProto::Aes128] {
+                            ui.selectable_value(&mut pr.v3_priv, a, a.label());
+                        }
+                    });
+            });
+            if pr.v3_priv != PrivProto::None {
+                field(ui, "Hasło prywatności", &mut pr.v3_priv_pass, true);
+            }
+        }
+        ui.label(
+            Text::new("Dane v3 zostają tylko w pamięci programu.")
+                .size(12.5)
+                .color(p.muted),
+        );
     }
 
     fn controller_options(&mut self, ui: &mut Ui) {
@@ -1643,7 +1995,7 @@ impl App {
         pick
     }
 
-    fn connection_fields(&mut self, ui: &mut Ui) {
+    pub(super) fn connection_fields(&mut self, ui: &mut Ui) {
         let p = self.p;
         let inner = ui.available_width();
         let locked = self.busy();
@@ -1731,7 +2083,7 @@ impl App {
         });
     }
 
-    fn range_section(&mut self, ui: &mut Ui) {
+    pub(super) fn range_section(&mut self, ui: &mut Ui) {
         let p = self.p;
         let inner = ui.available_width();
         ui.horizontal(|ui| {
@@ -1788,6 +2140,7 @@ impl App {
                     }
                 });
                 ui.add_space(4.);
+                self.route_lines(ui);
                 match self.scope() {
                     Ok(s) => {
                         let mut text = format!(
@@ -1822,10 +2175,14 @@ impl App {
         let inner = ui.available_width();
         ui.horizontal(|ui| self.section_title(ui, chrome::Icon::Scan, "Profil skanu"));
         ui.add_enabled_ui(!self.busy(),|ui|{
-                let mut preset = (self.profile != Profile::PassiveOnly).then_some(self.preset);
-                if theme::segmented(&p,ui,&mut preset,&[
-                    (Some(Preset::Ot),"OT"),(Some(Preset::It),"IT"),(Some(Preset::Custom),"Własny")
-                ],inner) && let Some(value)=preset{self.set_preset(value);}
+                if self.profile != Profile::PassiveOnly {
+                    self.profile_picker(ui, inner);
+                } else {
+                    let mut preset: Option<Preset> = None;
+                    if theme::segmented(&p,ui,&mut preset,&[
+                        (Some(Preset::Ot),"OT"),(Some(Preset::It),"IT"),(Some(Preset::Custom),"Własny")
+                    ],inner) && let Some(value)=preset{self.set_preset(value);}
+                }
                 if self.profile == Profile::PassiveOnly {
                     ui.colored_label(p.warn,"Poprzedni tryb nie jest już obsługiwany. Skanowanie pozostaje wyłączone do czasu wyboru profilu.");
                     return;
@@ -1848,20 +2205,17 @@ impl App {
                         &mut self.assume_up,
                         "Porty także na adresach bez odpowiedzi ARP/ICMP",
                     );
-                    ui.horizontal(|ui| {
-                        theme::switch_row(&p, ui, &mut self.snmp, "Odczyt SNMP (tylko GET)");
-                        if self.snmp {
-                            ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                                ui.add(
-                                    egui::TextEdit::singleline(&mut self.community)
-    .min_size(egui::vec2(0., theme::FIELD_H))
-                                        .desired_width(110.)
-                                        .hint_text("public"),
-                                )
-                                .on_hover_text("Community SNMP. Nie jest zapisywane w projekcie.");
-                            });
-                        }
-                    });
+                    theme::switch_row(&p, ui, &mut self.snmp, "Odczyt SNMP (tylko GET)");
+                    if self.snmp {
+                        self.snmp_fields(ui, inner);
+                    }
+                    theme::switch_row(
+                        &p,
+                        ui,
+                        &mut self.profiles.separation,
+                        "Test separacji po skanie",
+                    )
+                    .on_hover_text("Po skanie sprawdza, czy z tego miejsca odpowiadają znane hosty innych segmentów: jedno ICMP i znane otwarte porty TCP, bez zapytań OT.");
                     theme::switch_row(
                         &p,
                         ui,
@@ -2039,7 +2393,7 @@ impl App {
         ot_flags(&mut o).iter().filter(|b| ***b).count()
     }
 
-    fn estimate_minutes(&self, addresses: u64) -> u64 {
+    pub(super) fn estimate_minutes(&self, addresses: u64) -> u64 {
         let limits = self.profile.limits();
         if limits.per_second == 0 {
             return 0;
@@ -2121,6 +2475,9 @@ mod tests {
                     via: Source::Table,
                     ttl: None,
                     gateway: None,
+                    rtt_ms: None,
+                    attempts: None,
+                    late: false,
                     at,
                 });
                 for s in services {
@@ -2193,6 +2550,8 @@ mod tests {
             ot_tcp: vec!["modbus"],
             ports: vec![],
             sample: (Instant::now(), 0),
+            discovered: false,
+            phase2: None,
         });
         app.poll_scan(&egui::Context::default());
         assert!(app.egress);
@@ -2213,6 +2572,63 @@ mod tests {
                 "{cmd}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn hosts_are_visible_after_discovery_before_the_scan_ends() -> Result<()> {
+        let mut app = App::default();
+        let (send, events) = crossbeam_channel::unbounded();
+        let at = 1_000;
+        send.send(ScanEvent::HostUp {
+            ip: "192.0.2.10".parse()?,
+            mac: Some([0, 0x1b, 0x1b, 0, 0, 1]),
+            via: Source::Arp,
+            ttl: None,
+            gateway: None,
+            rtt_ms: None,
+            attempts: None,
+            late: false,
+            at,
+        })?;
+        send.send(ScanEvent::DiscoveryDone {
+            hosts: 1,
+            direct: 1,
+            retried: 0,
+            tcp: 0,
+            silent: 0,
+            seconds: 1,
+            at,
+        })?;
+        app.live = Some(Live {
+            handle: ScanHandle::recorded_running(events),
+            recorder: Recorder::new(Scan::new(at, ScanStatus::Interrupted)),
+            started: Instant::now(),
+            targets: 1,
+            phase: Phase::Discovery,
+            done: 0,
+            total: 0,
+            found: vec![],
+            notes: vec![],
+            rate: 0.,
+            progress: 0.,
+            ot_tcp: vec![],
+            ports: vec![],
+            sample: (Instant::now(), 0),
+            discovered: false,
+            phase2: None,
+        });
+        app.poll_scan(&egui::Context::default());
+        let live = app.live.as_mut().context("skan nadal trwa")?;
+        assert!(live.discovered && live.phase2.is_some());
+        assert_eq!(live.found.len(), 1);
+        assert!(live.phase2_line().starts_with("Faza 2: porty i usługi"));
+        live.phase = Phase::Ports;
+        live.total = 10;
+        live.done = 5;
+        live.phase2 = Instant::now().checked_sub(std::time::Duration::from_secs(300));
+        assert_eq!(live.remaining_minutes(), Some(5));
+        live.handle.stop();
         Ok(())
     }
 

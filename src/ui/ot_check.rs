@@ -381,16 +381,18 @@ impl App {
     }
 
     fn store_ot_check(&mut self, run: &Run, checked: &[u16]) -> Result<()> {
-        let index = (0..self.project.reviews.len())
+        // Wyniki zapisuje się w najnowszym skanie, w którym był host (przegląd może
+        // składać się z kilku skanów w różnych segmentach).
+        let index = (0..self.project.scans.len())
             .rev()
             .find(|&i| {
-                self.project.reviews[i]
+                self.project.scans[i]
                     .hosts
                     .iter()
                     .any(|h| h.id == run.host)
             })
             .context("Host nie występuje już w przeglądzie.")?;
-        let review = &mut self.project.reviews[index];
+        let review = &mut self.project.scans[index];
         let mut scan = review.scan.clone();
         let (services, observations) = apply(
             &mut scan,
@@ -410,7 +412,8 @@ impl App {
                 .context("Nie udało się zapisać wyników sprawdzenia w projekcie.")?;
         }
         *review = Review::new(scan, &review.hosts);
-        self.history.truncate(index.saturating_sub(1));
+        self.project.rebuild();
+        self.history.clear();
         self.refresh();
         self.message = format!(
             "Sprawdzono usługi OT na {}: rozpoznano {}.",

@@ -17,13 +17,25 @@ pub fn probe(
     source: Ipv4Addr,
     target: Ipv4Addr,
 ) -> Option<io::Result<Option<EchoReply>>> {
-    for attempt in 1..=ATTEMPTS {
+    probe_counted(api, slot, source, target, ATTEMPTS).map(|r| r.map(|o| o.map(|(e, _)| e)))
+}
+
+/// Jak [`probe`], ale zwraca też numer próby, na którą przyszła odpowiedź.
+pub fn probe_counted(
+    api: &dyn NetApi,
+    slot: &Slot<'_>,
+    source: Ipv4Addr,
+    target: Ipv4Addr,
+    attempts: u32,
+) -> Option<io::Result<Option<(EchoReply, u32)>>> {
+    for attempt in 1..=attempts {
         if !slot.wait(&SCHEDULE) {
             return None;
         }
         match api.icmp_echo(source, target, TIMEOUT) {
-            Ok(None) if attempt < ATTEMPTS => continue,
-            other => return Some(other),
+            Ok(None) if attempt < attempts => continue,
+            Ok(reply) => return Some(Ok(reply.map(|r| (r, attempt)))),
+            Err(e) => return Some(Err(e)),
         }
     }
     Some(Ok(None))

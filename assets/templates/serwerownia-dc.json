@@ -1,0 +1,53 @@
+{
+  "v": 1,
+  "id": "serwerownia-dc",
+  "name": "Serwerownia i DC",
+  "description": "Serwery, macierze, hypervisory i sieć zarządzania.",
+  "builtin": true,
+  "profile_id": "it",
+  "segments": [
+    {
+      "name": "Serwery",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "Zarządzanie",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    },
+    {
+      "name": "Pamięć masowa",
+      "kind": "vlan",
+      "vlan": null,
+      "ranges_hint": [],
+      "expected_dhcp": false
+    }
+  ],
+  "separation_test": true,
+  "required_asset_fields": [
+    "owner",
+    "criticality",
+    "function",
+    "eol",
+    "asset_id"
+  ],
+  "rule_overrides": {},
+  "report_sections": [
+    "ustalenia",
+    "plan",
+    "aktywa",
+    "separacja",
+    "zmiany"
+  ],
+  "extra_tcp_ports": [
+    623,
+    5900,
+    5985,
+    9100
+  ]
+}

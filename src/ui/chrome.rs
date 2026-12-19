@@ -219,6 +219,7 @@ impl App {
             0 => Some("Opcje skanu"),
             _ if self.project.reviews.is_empty() => None,
             1 if self.view == View::L3 => Some("Karta hosta"),
+            1 if self.view == View::Zones => None,
             1 => Some("Hosty na mapie"),
             2 => Some("Historia przeglądów"),
             _ => None,
@@ -438,7 +439,7 @@ impl App {
                     ui.painter().text(
                         r.center_top() + vec2(0., 34.),
                         egui::Align2::CENTER_CENTER,
-                        title,
+                        crate::i18n::tr(title),
                         if active {
                             bold(13.)
                         } else {

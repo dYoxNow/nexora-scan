@@ -124,24 +124,52 @@ pub struct ScanPlan {
     pub full_tcp: Vec<IpAddr>,
     pub snmp: Snmp,
     pub identify: bool,
+    /// Wykrywanie przez TCP i druga runda ICMP (B1).
+    pub tcp_ping: bool,
+    /// Nazwy PTR z DNS karty (B3).
+    pub dns_names: bool,
+    /// Dodatkowe sprawdzenie TLS 1.0 (B4).
+    pub legacy_tls: bool,
+    /// Porty UDP z listy operatora (B5).
+    pub udp_ports: Vec<u16>,
+    /// Sąsiedzi IPv6 karty LAN (B8): mDNS/LLMNR i tablica sąsiadów, jako cele /128.
+    pub ipv6_neighbors: bool,
+}
+
+#[derive(
+    Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum SnmpVersion {
+    V1,
+    V2c,
+    V3,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Snmp {
     pub enabled: bool,
-    pub community: String,
+    /// Do 5 community, próbowane po kolei. Tylko w pamięci.
+    pub communities: Vec<String>,
+    /// Kolejność prób: v2c i v1 (community) oraz v3 (jeśli podano użytkownika).
+    pub versions: Vec<SnmpVersion>,
+    pub v3: Option<crate::scan::probes::snmpv3::Credentials>,
 }
+
+pub const MAX_COMMUNITIES: usize = 5;
 
 impl Default for Snmp {
     fn default() -> Self {
         Self {
             enabled: true,
-            community: "public".into(),
+            communities: vec!["public".into()],
+            versions: vec![SnmpVersion::V2c],
+            v3: None,
         }
     }
 }
 
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Ipv6Evidence {
     pub iface_guid: String,
     pub iface_luid: u64,

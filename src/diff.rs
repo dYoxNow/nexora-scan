@@ -51,13 +51,30 @@ pub fn covers(s: &Scan, address: &str) -> bool {
     if s.status != ScanStatus::Complete {
         return false;
     }
+    covers_ranges(&s.ranges, &s.local_ip, address)
+}
+
+/// Czy adres leży w zbadanych zakresach segmentu hosta. Przegląd złożony z wizyty
+/// (z mapą `coverage`) liczy tylko zakończone skany segmentu, w którym był host; segment
+/// niezbadany w tym przeglądzie daje „Nie sprawdzono”, nigdy „Zniknął”.
+pub fn covers_host(prev: &Scan, curr: &Scan, host: Uuid, address: &str) -> bool {
+    if curr.coverage.is_empty() {
+        return covers(curr, address);
+    }
+    let segment = crate::segments::Segment::scope(crate::segments::of_host(prev, host));
+    curr.coverage
+        .get(&segment)
+        .is_some_and(|ranges| covers_ranges(ranges, &curr.local_ip, address))
+}
+
+pub fn covers_ranges(ranges: &[String], local_ip: &str, address: &str) -> bool {
     let Ok(ip) = address.trim().parse::<IpAddr>() else {
         return false;
     };
-    if ip.is_multicast() || ip.is_unspecified() || s.local_ip.parse::<IpAddr>().ok() == Some(ip) {
+    if ip.is_multicast() || ip.is_unspecified() || local_ip.parse::<IpAddr>().ok() == Some(ip) {
         return false;
     }
-    s.ranges
+    ranges
         .iter()
         .flat_map(|r| r.split([',', ';']))
         .any(|range| {
@@ -198,7 +215,7 @@ pub fn diff(prev: &Review, curr: &Review) -> Changes {
             }
         } else if old
             .values(ObservationKey::Ip)
-            .any(|s| covers(&curr.scan, s))
+            .any(|s| covers_host(&prev.scan, &curr.scan, id, s))
         {
             out.missing.insert(id);
         } else {

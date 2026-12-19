@@ -415,3 +415,45 @@ fn manual_vendor_model_firmware_survive_save_edit_and_reopen() -> Result<()> {
     assert!(db.hosts()?[1].vendor.is_empty());
     Ok(())
 }
+
+#[test]
+fn asset_register_fields_survive_edit_and_reopen_and_clear_cleanly() -> Result<()> {
+    use crate::model::{Asset, Criticality};
+    let d = tempdir()?;
+    let path = d.path().join("asset.nexora");
+    let (scan, hosts) = sample();
+    let mut db = Store::create(&path, "Obiekt")?;
+    db.save_scan(&scan, &hosts)?;
+    let mut h = db.hosts()?[0].clone();
+    h.asset = Asset {
+        owner: "Dział AKPiA".into(),
+        criticality: Criticality::High,
+        function: "Sterowanie pompą P2".into(),
+        eol: "2028-12-31".into(),
+        verified: Some(1_700_000_000_000),
+        asset_id: "INW/2021/044".into(),
+    };
+    db.edit_host(&h)?;
+    drop(db);
+    let mut db = Store::open(&path)?;
+    let mut h = db.hosts()?[0].clone();
+    assert_eq!(h.asset.owner, "Dział AKPiA");
+    assert_eq!(h.asset.criticality, Criticality::High);
+    assert_eq!(h.asset.verified, Some(1_700_000_000_000));
+    assert!(db.hosts()?[1].asset.is_empty());
+    assert_eq!(
+        h.asset.missing(&["owner", "eol", "asset_id"]),
+        Vec::<&str>::new()
+    );
+    h.asset = Asset::default();
+    db.edit_host(&h)?;
+    assert!(db.hosts()?[0].asset.is_empty());
+    let mut copy = db.hosts()?[1].clone();
+    copy.copy_description(&{
+        let mut a = h.clone();
+        a.asset.owner = "X".into();
+        a
+    });
+    assert_eq!(copy.asset.owner, "X");
+    Ok(())
+}
