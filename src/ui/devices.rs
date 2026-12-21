@@ -65,7 +65,7 @@ impl App {
         let size = vec2(width, ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(size, Flow::left_to_right(Align::Center), |ui| {
             ui.set_min_size(size);
-            ui.label(Text::new(label).size(12.).color(p.muted));
+            ui.label(Text::new(label).size(theme::UI_TEXT).color(p.muted));
         });
     }
 

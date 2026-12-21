@@ -1,6 +1,13 @@
-# Nexora Scan 3.4.0
+# Nexora Scan 3.5.0
 
 Nexora Scan to przenośna aplikacja dla Windows x64 do inwentaryzacji sieci w obiektach przemysłowych i biurowych. Skanuje wybraną sieć z bezpiecznymi limitami, rozpoznaje urządzenia i usługi po ich odpowiedziach, rysuje mapę podsieci i połączeń między przełącznikami i porównuje kolejne przeglądy ze sobą. Wyniki zapisuje w jednym pliku projektu `.nexora` i eksportuje do PDF, CSV oraz JSON.
+
+## Nowe w 3.5
+
+- **Projekty (Ctrl+4)** łączą drzewo folderów z wyszukiwaniem, sortowaniem i zarządzaniem projektami. Przy imporcie możesz zaktualizować istniejący projekt albo zapisać osobną kopię pod inną nazwą.
+- **PIN aplikacji** ma 4 lub 6 cyfr. Po 15 minutach bezczynności aplikacja blokuje dostęp. W ustawieniach możesz zarządzać zapamiętanymi hasłami projektów i kopiami zapasowymi.
+- **Wyszukiwarka (Ctrl+F)** obsługuje działania i zakresy widoków. Wpisz **Sieć:**, aby przeglądać wyniki z tej sekcji.
+- **Tabele** pozwalają zaznaczać tekst. Do otwarcia karty hosta służy przycisk **Szczegóły**.
 
 ## Nowe w 3.1
 
@@ -44,7 +51,7 @@ Wszystkie funkcje działają bez uprawnień administratora.
 - Ciemny motyw obejmuje całe okno. Menu aplikacji, przyciski nawigacji i sterowanie oknem znajdują się na jednym pasku. W panelu bocznym przypniesz projekty z listy ostatnio otwieranych plików.
 
 - Ctrl+1, Ctrl+2 i Ctrl+3 otwierają osobne strony Skan, Sieć i Przeglądy. Przycisk Skanuj oraz F5 działają na stronie Skan. Alt+← i Alt+→ prowadzą przez historię projektów, sekcji i hostów.
-- W **Edytuj → Ustawienia** wybierzesz folder zapisów. W panelu **Projekty** utworzysz podfoldery, przeniesiesz folder lub projekt przeciągnięciem albo skrótem Ctrl+M, otworzysz projekt i wyświetlisz szczegóły hosta w prawym panelu.
+- W **Edytuj → Ustawienia** wybierzesz folder zapisów. W drzewie **Foldery** utworzysz podfoldery, przeniesiesz folder lub projekt przeciągnięciem albo skrótem Ctrl+M, otworzysz projekt i wyświetlisz szczegóły hosta w prawym panelu.
 - Kategorię urządzenia wybierasz samodzielnie. Dostępne są m.in. przełącznik, router, router LTE, komputer, Edge i serwer. Nowe urządzenia pozostają bez kategorii.
 - Możesz poprawić opis urządzenia, IP i MAC. Wyczyszczenie pola przywraca dane z przeglądu. Korekty nie zmieniają zapisanych obserwacji.
 - Dolny pasek pokazuje postęp. Polecenie **Edytuj → Kopiuj dziennik** kopiuje szczegóły do schowka.

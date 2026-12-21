@@ -69,6 +69,14 @@ impl Key {
         );
         Ok(())
     }
+    pub(super) fn for_vault(pin: &str, salt: Option<[u8; 16]>) -> Result<Self> {
+        let salt = match salt {
+            Some(s) => s,
+            None => random()?,
+        };
+        let input = Zeroizing::new(format!("Nexora/vault/v1/{pin}"));
+        Self::derive(&input, salt)
+    }
     pub fn new(password: &str) -> Result<Self> {
         Self::validate_password(password)?;
         Self::derive(password, random()?)

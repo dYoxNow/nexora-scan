@@ -4,6 +4,7 @@ mod net;
 pub(crate) mod project_crypto;
 mod scan_net;
 pub(crate) mod snmp_crypto;
+pub(crate) mod vault;
 pub use net::{best_route, cards, neighbors};
 pub use scan_net::WindowsNet;
 

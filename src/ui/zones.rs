@@ -60,7 +60,7 @@ impl App {
                 a.lerp(*b, 0.5) + normal + vec2(0., if i % 2 == 0 { -10. } else { 10. }),
                 egui::Align2::CENTER_CENTER,
                 label,
-                FontId::proportional(11.5),
+                FontId::proportional(theme::UI_TEXT),
                 color,
             );
         }
@@ -83,14 +83,14 @@ impl App {
                 c - vec2(0., 10.),
                 egui::Align2::CENTER_CENTER,
                 &n.name,
-                bold(13.),
+                bold(theme::UI_TEXT),
                 p.text,
             );
             painter.text(
                 c + vec2(0., 11.),
                 egui::Align2::CENTER_CENTER,
                 format!("{} · {} hostów", n.kind.label_pl(), n.hosts),
-                FontId::proportional(11.5),
+                FontId::proportional(theme::UI_TEXT),
                 p.muted,
             );
             let response = ui

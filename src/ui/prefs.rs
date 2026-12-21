@@ -25,6 +25,7 @@ impl App {
         serde_json::json!({
             "mode": mode,
             "shell": 3,
+            "backup_off":self.backup.off,
             "pinned":self.workspace.pinned,
             "recent":self.workspace.recent,
             "operator": self.operator,
@@ -37,6 +38,7 @@ impl App {
             "root": self.workspace.root,
             "verbose":self.term.verbose,"columns2": self.table_state.widths,"columns3": self.table_state.columns,
             "last_dir": self.last_dir.as_ref().map(|d| d.to_string_lossy().into_owned()),
+            "card_name":self.cards.get(self.card).map(|c|c.name.clone()).or_else(||self.adapters.last_name.clone()),
             "card": self.cards.get(self.card).map(|c| c.guid.clone()).or_else(|| self.preferred_card.clone()),
             "scan": scan,
         })
@@ -54,6 +56,7 @@ impl App {
             _ => Mode::Dark,
         };
         self.p = self.mode.palette();
+        self.backup.off = v["backup_off"].as_bool().unwrap_or(false);
         self.term.verbose = v["verbose"].as_bool().unwrap_or_default();
         self.adapter_widths = serde_json::from_value::<[f32; 4]>(v["adapter_widths"].clone())
             .ok()
@@ -97,6 +100,7 @@ impl App {
             .as_str()
             .map(PathBuf::from)
             .filter(|d| d.is_dir());
+        self.adapters.last_name = v["card_name"].as_str().map(str::to_owned);
         self.preferred_card = v["card"].as_str().map(str::to_owned);
         if v["scan"].is_object() {
             self.restore_settings(&v["scan"].to_string());

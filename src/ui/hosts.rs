@@ -653,6 +653,7 @@ pub(super) const CATALOG: [(&str, usize, f32); 15] = [
     ("Rodzaj", 4, 120.),
 ];
 
+const ACTION_WIDTH: f32 = 94.;
 const DEFAULT_COLUMNS: [usize; 5] = [0, 1, 2, 3, 4];
 
 /// Najmniejsza szerokość kolumny listy hostów.
@@ -766,9 +767,16 @@ impl TableState {
     }
 
     fn header(&mut self, ui: &mut Ui, p: Palette, widths: [f32; 5]) -> bool {
-        let (rect, _) =
-            ui.allocate_exact_size(vec2(widths.iter().sum(), 38.), egui::Sense::hover());
+        let (rect, _) = ui.allocate_exact_size(
+            vec2(widths.iter().sum::<f32>() + ACTION_WIDTH, 38.),
+            egui::Sense::hover(),
+        );
         ui.painter().rect_filled(rect, 6., p.raised);
+        let right = rect.right().min(ui.clip_rect().right());
+        let original = ui.clip_rect();
+        let mut data_clip = original;
+        data_clip.max.x = right - ACTION_WIDTH;
+        ui.set_clip_rect(data_clip);
         let mut x = rect.left();
         let mut changed = false;
         for i in 0..self.columns.len() {
@@ -791,7 +799,7 @@ impl TableState {
                 changed = true;
             }
             sort.context_menu(|ui| {
-                ui.label(Text::new("Kolumna").font(bold(12.)));
+                ui.label(Text::new("Kolumna").font(bold(theme::UI_TEXT)));
                 for (c, (name, _, _)) in CATALOG.iter().enumerate() {
                     if ui.selectable_label(self.columns[i] == c, *name).clicked() {
                         self.set_column(i, c);
@@ -817,7 +825,7 @@ impl TableState {
                 ui,
                 area,
                 &format!("{}{arrow}", crate::i18n::tr(title)),
-                bold(13.),
+                bold(theme::UI_TEXT),
                 if self.order == i { p.accent2 } else { p.text },
             );
             if i + 1 == self.columns.len() {
@@ -858,6 +866,14 @@ impl TableState {
                 self.widths[i + 1] -= d;
             }
         }
+        ui.set_clip_rect(original);
+        ui.painter().text(
+            egui::pos2(right - ACTION_WIDTH / 2., rect.center().y),
+            egui::Align2::CENTER_CENTER,
+            "Akcje",
+            bold(theme::UI_TEXT),
+            p.muted,
+        );
         changed
     }
 }
@@ -1007,7 +1023,7 @@ impl App {
             .unwrap_or_default();
         self.filters.set_required(&required);
         let width = ui.available_width();
-
+        ui.spacing_mut().item_spacing.y = 4.;
         ui.horizontal(|ui| {
             theme::segmented(
                 &p,
@@ -1039,7 +1055,11 @@ impl App {
         let r = &self.project.reviews[self.current];
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().interact_size.y = 20.;
-            ui.label(Text::new(local(r.scan.started)).color(p.muted).size(13.));
+            ui.label(
+                Text::new(local(r.scan.started))
+                    .color(p.muted)
+                    .size(theme::UI_TEXT),
+            );
             for (n, title, color) in [
                 (r.hosts.len(), "Obecne", p.text),
                 (self.delta.added.len(), "Nowe", p.good),
@@ -1050,7 +1070,7 @@ impl App {
                 ui.add(
                     egui::Label::new(
                         Text::new(format!("{title}  {n}"))
-                            .size(13.)
+                            .size(theme::UI_TEXT)
                             .color(if n == 0 { p.muted } else { color }),
                     )
                     .extend(),
@@ -1058,14 +1078,14 @@ impl App {
             }
             ui.label(
                 Text::new(format!("·   {}", r.scan.profile))
-                    .size(12.)
+                    .size(theme::UI_TEXT)
                     .color(p.muted),
             );
         });
         ui.separator();
         if self.view == View::L3 {
             self.filters(ui);
-            ui.add_space(10.);
+            ui.add_space(3.);
         }
         match self.view {
             View::L3 => self.table(ui),
@@ -1367,6 +1387,7 @@ impl App {
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let mut toggled = false;
+                ui.spacing_mut().item_spacing = vec2(6., 4.);
                 ui.horizontal_wrapped(|ui| {
                     let response = Frame::new()
                         .fill(p.card)
@@ -1381,9 +1402,9 @@ impl App {
                                 ui.add(
                                     filter_text(
                                         &mut self.filters.active.text,
-                                        "Szukaj: IP, MAC, nazwa, producent, port",
+                                        "IP, MAC, nazwa, producent lub port",
                                     )
-                                    .desired_width((ui.available_width() - 360.).clamp(170., 420.))
+                                    .desired_width((ui.available_width() - 320.).clamp(150., 480.))
                                     .frame(Frame::NONE),
                                 )
                             })
@@ -1395,12 +1416,31 @@ impl App {
                         self.focus_search = false;
                     }
                     let count = self.filters.active.tags().len();
-                    if ui.add(ghost(&p, &format!("Filtry ({count})"))).clicked() {
+                    let caption = format!("Filtry ({count})");
+                    let mut toggle = ghost(&p, &caption);
+                    if self.filters.panel {
+                        toggle = toggle.fill(p.raised).stroke(Stroke::new(1., p.accent));
+                    }
+                    if ui
+                        .add(toggle)
+                        .on_hover_text("Pokaż lub ukryj kryteria")
+                        .clicked()
+                    {
                         toggled = true;
                         self.filters.panel = !self.filters.panel;
                     }
                     if ui
-                        .add_enabled(!self.project.locked(), ghost(&p, "Zapisz filtr…"))
+                        .add_enabled(
+                            !self.project.locked()
+                                && count > 0
+                                && self.filters.active.predicate().is_ok(),
+                            ghost(&p, "Zapisz filtr…"),
+                        )
+                        .on_disabled_hover_text(if self.project.locked() {
+                            "Projekt jest tylko do odczytu."
+                        } else {
+                            "Ustaw poprawne kryteria wyszukiwania lub filtrowania."
+                        })
                         .clicked()
                     {
                         self.filters.naming = Some((None, String::new()));
@@ -1408,7 +1448,7 @@ impl App {
                     ui.add(
                         egui::Label::new(
                             Text::new(format!(
-                                "Wiersze  {} / {}",
+                                "Hosty  {} / {}",
                                 self.visible().len(),
                                 self.rows.len()
                             ))
@@ -1433,7 +1473,17 @@ impl App {
                         }
                     });
                 }
-                if self.filters.panel {
+                let mut expansion =
+                    egui::collapsing_header::CollapsingState::load_with_default_open(
+                        ui.ctx(),
+                        ui.make_persistent_id("network-filter-body"),
+                        false,
+                    );
+                expansion.set_open(self.filters.panel);
+                expansion.show_body_unindented(ui, |ui| {
+                    if !self.filters.panel {
+                        ui.disable();
+                    }
                     let panel = self.filter_panel(ui);
                     let in_popup = ui
                         .data_mut(|d| d.remove_temp::<bool>(egui::Id::unique("filter-popup-click")))
@@ -1442,7 +1492,7 @@ impl App {
                         self.filters.panel = false;
                         ui.ctx().request_repaint();
                     }
-                }
+                });
                 if self.filters.active != before {
                     self.filters.selected.clear();
                 }
@@ -1456,10 +1506,12 @@ impl App {
     fn table(&mut self, ui: &mut Ui) {
         let p = self.p;
         let avail = ui.available_width();
-        let widths = fit_columns(self.table_state.widths, (avail - 1.).max(710.));
+        let widths = fit_columns(
+            self.table_state.widths,
+            (avail - ACTION_WIDTH - 1.).max(650.),
+        );
         let columns = self.table_state.columns;
-        let mut clicked = None;
-        let width = widths.iter().sum::<f32>();
+        let width = widths.iter().sum::<f32>() + ACTION_WIDTH;
         let height = (ui.available_height() - 38. - if width > avail { 8. } else { 0. }).max(60.);
         Frame::new()
             .fill(p.bg)
@@ -1477,32 +1529,73 @@ impl App {
                             self.table_state.sort(&mut self.rows);
                         }
                         let visible = self.visible();
-                        let offset = |n: usize| n as f32 * 38.;
+                        const ROW: f32 = 38.;
+                        let previous = egui::scroll_area::State::load(
+                            ui.ctx(),
+                            ui.make_persistent_id(egui::IdSalt::new("rows")),
+                        )
+                        .map_or(0., |s| s.clamped_offset().y);
                         let mut scroll = ScrollArea::vertical()
                             .id_salt("rows")
+                            .animated(false)
                             .max_height(height)
                             .auto_shrink([false, false]);
+                        let max = (visible.len() as f32 * ROW - height).max(0.);
                         if let Some(id) = self.table_state.focus.take()
                             && let Some(n) = visible.iter().position(|&i| self.rows[i].h.id == id)
                         {
-                            scroll = scroll.vertical_scroll_offset(offset(n));
+                            scroll = scroll.vertical_scroll_offset(ScrollArea::reveal(
+                                previous,
+                                n,
+                                ROW,
+                                height,
+                                visible.len(),
+                            ));
+                        } else if previous > max {
+                            scroll = scroll.vertical_scroll_offset(max);
                         }
                         self.table_state.rendered = 0;
-                        scroll.show_viewport(ui, |ui, view| {
-                            let row_at = |y: f32| ((y / 38.).floor() as usize).min(visible.len());
-                            let first = row_at(view.top());
-                            let end = (row_at(view.bottom()) + 1).min(visible.len());
-                            ui.set_min_height(offset(visible.len()));
-                            ui.add_space(offset(first));
-                            for &i in &visible[first..end] {
-                                self.table_state.rendered += 1;
+                        scroll.show_rows(ui, ROW, visible.len(), |ui, range| {
+                            self.table_state.rendered = range.len();
+                            // Resolve selection before painting either the old or the new highlight.
+                            let mut rows = Vec::with_capacity(range.len());
+                            for &i in &visible[range] {
+                                let id = self.rows[i].h.id;
+                                let (_, rect) = ui.allocate_space(vec2(width, ROW));
+                                let action = egui::Rect::from_center_size(
+                                    egui::pos2(
+                                        rect.right().min(ui.clip_rect().right())
+                                            - ACTION_WIDTH / 2.,
+                                        rect.center().y,
+                                    ),
+                                    vec2(ACTION_WIDTH - 10., 28.),
+                                );
+                                let response = ui
+                                    .interact(
+                                        action,
+                                        ui.make_persistent_id(("host-row", id)),
+                                        egui::Sense::click(),
+                                    )
+                                    .on_hover_cursor(egui::CursorIcon::PointingHand);
+                                if ScrollArea::keyboard_focus(&response) {
+                                    response.scroll_to_me(None);
+                                }
+                                if response.clicked() {
+                                    if self.table_state.panel
+                                        && self.table_state.selected == Some(id)
+                                    {
+                                        self.table_state.collapse();
+                                    } else {
+                                        self.table_state.selected = Some(id);
+                                        self.table_state.panel = true;
+                                    }
+                                    ui.ctx().request_repaint();
+                                }
+                                rows.push((i, rect, action, response));
+                            }
+                            for (i, rect, action, response) in rows {
                                 let row = &self.rows[i];
-                                let id = row.h.id;
-                                let selected = self.table_state.selected == Some(id);
-                                let (rect, response) =
-                                    ui.allocate_exact_size(vec2(width, 38.), egui::Sense::click());
-                                let response =
-                                    response.on_hover_cursor(egui::CursorIcon::PointingHand);
+                                let selected = self.table_state.selected == Some(row.h.id);
                                 if selected || response.hovered() {
                                     ui.painter().rect_filled(
                                         rect,
@@ -1515,6 +1608,33 @@ impl App {
                                     rect.bottom(),
                                     Stroke::new(1., p.border),
                                 );
+                                let hover = response.hovered() || response.has_focus();
+                                ui.painter().rect_filled(
+                                    action,
+                                    7.,
+                                    if hover { p.raised } else { p.card },
+                                );
+                                ui.painter().rect_stroke(
+                                    action,
+                                    7.,
+                                    Stroke::new(1., if hover { p.accent2 } else { p.border }),
+                                    egui::StrokeKind::Inside,
+                                );
+                                ui.painter().text(
+                                    action.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    if selected && self.table_state.panel {
+                                        "Zwiń"
+                                    } else {
+                                        "Szczegóły"
+                                    },
+                                    FontId::proportional(theme::UI_TEXT),
+                                    p.text,
+                                );
+                                let clip = ui.clip_rect();
+                                let mut cells = clip;
+                                cells.max.x = action.left() - 5.;
+                                ui.set_clip_rect(cells);
                                 let mut x = rect.left();
                                 for j in 0..columns.len() {
                                     let field = CATALOG[columns[j].min(CATALOG.len() - 1)].1;
@@ -1527,7 +1647,7 @@ impl App {
                                             ui,
                                             area,
                                             if selected { "●" } else { "" },
-                                            bold(14.),
+                                            bold(theme::UI_TEXT),
                                             p.muted,
                                         );
                                         area.min.x += 18.;
@@ -1540,41 +1660,26 @@ impl App {
                                         );
                                         area.min.x += 22.;
                                     }
-                                    cell(
+                                    area.min.x += 10.;
+                                    area.max.x -= 4.;
+                                    theme::data_cell(
                                         ui,
                                         area,
                                         &row.fields[field],
                                         if field == 1 || field == 2 {
-                                            FontId::monospace(12.)
+                                            FontId::monospace(theme::UI_TEXT)
                                         } else {
-                                            FontId::proportional(13.)
+                                            FontId::proportional(theme::UI_TEXT)
                                         },
                                         p.text,
                                     );
                                     x += widths[j];
                                 }
-                                if response.gained_focus()
-                                    && !response.is_pointer_button_down_on()
-                                    && !response.clicked()
-                                {
-                                    response.scroll_to_me(None);
-                                }
-                                if response.clicked() {
-                                    clicked = Some(id);
-                                    ui.ctx().request_repaint();
-                                }
+                                ui.set_clip_rect(clip);
                             }
                         });
                     });
             });
-        if let Some(id) = clicked {
-            if self.table_state.panel && self.table_state.selected == Some(id) {
-                self.table_state.collapse();
-            } else {
-                self.table_state.selected = Some(id);
-                self.table_state.panel = true;
-            }
-        }
     }
 
     pub(super) fn host_panel(&mut self, ui: &mut Ui) {
@@ -1608,13 +1713,13 @@ impl App {
                 changed = Some(host);
             }
         } else {
-            ui.painter().text(
-                card.center(),
-                egui::Align2::CENTER_CENTER,
-                "Wybierz hosta z tabeli, aby zobaczyć jego szczegóły.",
-                FontId::proportional(14.),
-                p.muted,
-            );
+            ui.centered_and_justified(|ui| {
+                ui.label(
+                    Text::new("Wybierz hosta z tabeli")
+                        .size(theme::UI_TEXT)
+                        .color(p.muted),
+                );
+            });
         }
         self.table_state.tab = actions.tab;
         if let Some(h) = changed {
@@ -1699,8 +1804,8 @@ impl App {
                 .map_or_else(|| "—".to_owned(), super::map::short_name)
         };
         let width = ui.available_width();
-        let row_height = 32.;
-        ui.spacing_mut().item_spacing = vec2(8., 8.);
+        let row_height = 28.;
+        ui.spacing_mut().item_spacing = vec2(6., 4.);
         ui.spacing_mut().interact_size.y = row_height;
         ui.spacing_mut().button_padding = vec2(6., 2.);
         let address = shown(h, ev, Ip);
@@ -1713,7 +1818,7 @@ impl App {
         } else {
             &name
         };
-        let heading = width - 190.;
+        let heading = width - if self.dirty.host { 148. } else { 82. };
         ui.horizontal(|ui| {
             let (badge, response) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
             h.category.paint(ui, badge.center(), p.accent2);
@@ -1728,7 +1833,7 @@ impl App {
                 Flow::left_to_right(Align::Center),
                 |ui| {
                     ui.set_min_width(heading - 32.);
-                    ui.add(egui::Label::new(Text::new(text).font(bold(14.))).truncate())
+                    ui.add(egui::Label::new(Text::new(text).font(bold(theme::UI_TEXT))).truncate())
                         .on_hover_text(format!("{title}  ·  {address}  ·  {}", shown(h, ev, Mac)));
                 },
             );
@@ -1759,34 +1864,23 @@ impl App {
                 }
                 if self.dirty.host {
                     actions.save = ui
-                        .button(Text::new("Zapisz").size(13.).color(p.accent2))
+                        .button(Text::new("Zapisz").size(theme::UI_TEXT).color(p.accent2))
                         .on_hover_text("Zapisz opis")
                         .clicked();
                 }
             });
         });
-        theme::segmented(
-            &p,
-            ui,
-            &mut actions.tab,
-            &[
-                (0usize, "Dane"),
-                (4, "Więcej"),
-                (1, "Porty"),
-                (2, "Łącza"),
-                (5, "Ustalenia"),
-                (3, "Historia"),
-            ],
-            width,
-        );
-        ui.add_space(6.);
+        let columns = if width < 440. { 3 } else { 6 };
+        for group in CARD_TABS.chunks(columns) {
+            theme::segmented(&p, ui, &mut actions.tab, group, width);
+        }
         let tab = actions.tab;
         let content = |ui: &mut Ui| {
             ui.set_width(ui.available_width());
             if h.manual(Ip).is_some_and(|v| v != ev.first(Ip)) {
                 ui.label(
                     Text::new(format!("Adres źródłowy w przeglądzie: {}", ev.first(Ip)))
-                        .size(12.)
+                        .size(theme::UI_TEXT)
                         .color(p.warn),
                 );
             }
@@ -1801,7 +1895,7 @@ impl App {
                             Self::host_field_label(ui,p,label,label_width);
                             let tip=if hint.is_empty(){label.to_owned()}else{format!("W przeglądzie · {hint}\nWyczyść pole, aby przywrócić tę wartość.")};
                             ui.add(egui::TextEdit::singleline(value)
-                                .font(FontId::proportional(13.))
+                                .font(FontId::proportional(theme::UI_TEXT))
                                 .margin(Margin::symmetric(6,0))
                                 .min_size(vec2(0.,row_height))
                                 .align(egui::Align2::LEFT_CENTER)
@@ -1825,8 +1919,8 @@ impl App {
                             let taken = h.details.get(&Os).is_some_and(|v| *v == sg.os)
                                 && sg.kind.is_none_or(|k| k == h.category);
                             if !taken {
-                                ui.horizontal(|ui| {
-                                    ui.label(Text::new(format!("Podpowiedź: {} ({})", sg.os, sg.reasons.join(", "))).size(12.5).color(p.muted));
+                                ui.horizontal_wrapped(|ui| {
+                                    ui.label(Text::new(format!("Podpowiedź: {} ({})", sg.os, sg.reasons.join(", "))).size(theme::UI_TEXT).color(p.muted));
                                     if ui.add(ghost(&p, "Przyjmij")).on_hover_text("Ustawia system i kategorię ręcznie. Program nie przypisuje ich sam.").clicked() {
                                         h.details.insert(Os, sg.os.clone());
                                         if let Some(k) = sg.kind { h.category = k; }
@@ -1845,7 +1939,7 @@ impl App {
                         edited |= field(ui,"Model",&mut h.model,values(ev,Model));
                         edited |= field(ui,"Firmware",&mut h.firmware,values(ev,Firmware));
                         ui.separator();
-                        ui.label(Text::new("Rejestr aktywów").size(12.5).color(p.muted));
+                        ui.label(Text::new("Rejestr aktywów").size(theme::UI_TEXT).color(p.muted));
                         edited |= field(ui,"Właściciel",&mut h.asset.owner,String::new());
                         ui.horizontal(|ui| {
                             Self::host_field_label(ui, p, "Krytyczność", 104.);
@@ -1866,7 +1960,7 @@ impl App {
                         ui.horizontal(|ui| {
                             Self::host_field_label(ui, p, "Weryfikacja", 104.);
                             let text = h.asset.verified.map_or("nie zweryfikowano".to_owned(), local);
-                            ui.label(Text::new(text).size(13.).color(p.muted));
+                            ui.label(Text::new(text).size(theme::UI_TEXT).color(p.muted));
                             if ui.add(ghost(&p, "Zweryfikowano dziś")).clicked() {
                                 h.asset.verified = Some(crate::domain::now());
                                 edited = true;
@@ -1902,11 +1996,13 @@ impl App {
                             } else {
                                 (s.name.as_str(), p.text)
                             };
-                            ui.label(Text::new(text).size(13.).color(color));
+                            ui.label(Text::new(text).size(theme::UI_TEXT).color(color));
                             if !s.banner.is_empty() && !s.name.is_empty() {
                                 ui.add(
-                                    egui::Label::new(Text::new(&s.banner).size(12.).color(p.muted))
-                                        .truncate(),
+                                    egui::Label::new(
+                                        Text::new(&s.banner).size(theme::UI_TEXT).color(p.muted),
+                                    )
+                                    .truncate(),
                                 )
                                 .on_hover_text(&s.banner);
                             }
@@ -1919,7 +2015,7 @@ impl App {
                         ui.add_space(4.);
                         ui.label(
                             Text::new(format!("{title} ({})", list.len()))
-                                .size(12.)
+                                .size(theme::UI_TEXT)
                                 .color(p.muted),
                         );
                         ui.horizontal_wrapped(|ui| {
@@ -1939,7 +2035,7 @@ impl App {
                     if mine.is_empty() {
                         ui.label(
                             Text::new("Brak połączeń. Możesz je dodać na mapie hostów.")
-                                .size(13.)
+                                .size(theme::UI_TEXT)
                                 .color(p.muted),
                         );
                     }
@@ -1953,7 +2049,7 @@ impl App {
                                     super::map::port(here),
                                     names(other)
                                 ))
-                                .font(bold(13.)),
+                                .font(bold(theme::UI_TEXT)),
                             );
                             ui.label(
                                 Text::new(format!(
@@ -1962,7 +2058,7 @@ impl App {
                                     w.origin(),
                                     w.certainty()
                                 ))
-                                .size(12.)
+                                .size(theme::UI_TEXT)
                                 .color(p.muted),
                             );
                         });
@@ -1972,7 +2068,7 @@ impl App {
                     if findings.is_empty() {
                         ui.label(
                             Text::new("Brak ustaleń dla tego hosta w bieżącym przeglądzie.")
-                                .size(13.)
+                                .size(theme::UI_TEXT)
                                 .color(p.muted),
                         );
                     }
@@ -1986,17 +2082,19 @@ impl App {
                                 p.bg,
                                 super::audit::color(&p, f.severity),
                             );
-                            ui.label(Text::new(&f.title).font(bold(13.)));
+                            ui.label(Text::new(&f.title).font(bold(theme::UI_TEXT)));
                             if let Some((proto, n)) = &f.port {
                                 ui.label(
-                                    Text::new(format!("{n}/{proto}")).size(12.).color(p.muted),
+                                    Text::new(format!("{n}/{proto}"))
+                                        .size(theme::UI_TEXT)
+                                        .color(p.muted),
                                 );
                             }
                             if decision.is_some() {
                                 theme::pill(ui, "rozstrzygnięte", p.text, p.raised);
                             }
                         });
-                        ui.label(Text::new(&f.evidence).size(12.).color(p.muted));
+                        ui.label(Text::new(&f.evidence).size(theme::UI_TEXT).color(p.muted));
                         if ui.add(ghost(&p, "Otwórz w audycie")).clicked() {
                             actions.audit = Some(key);
                         }
@@ -2011,7 +2109,7 @@ impl App {
                                 local(self.project.reviews[prev].scan.started),
                                 local(self.project.reviews[self.current].scan.started)
                             ))
-                            .font(bold(13.)),
+                            .font(bold(theme::UI_TEXT)),
                         );
                         if let Some(fields) = self.delta.changed.get(&id) {
                             for change in fields {
@@ -2031,7 +2129,11 @@ impl App {
                         crate::diff::timeline_cached(&self.project.reviews, &self.history, id)
                     {
                         ui.horizontal_top(|ui| {
-                            ui.label(Text::new(local(entry.at)).size(12.).color(p.muted));
+                            ui.label(
+                                Text::new(local(entry.at))
+                                    .size(theme::UI_TEXT)
+                                    .color(p.muted),
+                            );
                             ui.vertical(|ui| {
                                 for event in entry.events {
                                     ui.label(event);
@@ -2078,7 +2180,7 @@ impl App {
             if let Some(r) = ui
                 .memory(|m| m.focused())
                 .and_then(|id| ui.ctx().read_response(id))
-                && r.gained_focus()
+                && ScrollArea::keyboard_focus(&r)
                 && ui.min_rect().contains(r.rect.center())
             {
                 r.scroll_to_me(None);
@@ -2120,6 +2222,15 @@ pub(super) fn key_label(key: ObservationKey) -> &'static str {
         Ttl => "TTL",
     }
 }
+
+pub(super) const CARD_TABS: [(usize, &str); 6] = [
+    (0usize, "Dane"),
+    (4, "Więcej"),
+    (1, "Porty"),
+    (2, "Łącza"),
+    (5, "Ustalenia"),
+    (3, "Historia"),
+];
 
 #[cfg(test)]
 mod tests {

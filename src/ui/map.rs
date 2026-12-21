@@ -668,6 +668,19 @@ impl App {
     }
 
     /// Otwiera mapę z zaznaczonym hostem (z karty hosta w liście).
+    pub(super) fn focus_map_result(&mut self, id: Uuid) {
+        self.view = View::L2;
+        self.map_panel = true;
+        self.board.search = self
+            .rows
+            .iter()
+            .find(|r| r.h.id == id)
+            .map(|r| r.fields[1].clone())
+            .unwrap_or_default();
+        self.board.selected = Some(id);
+        self.board.center = Some(id);
+    }
+
     pub(super) fn show_on_map(&mut self, id: Uuid) {
         let doc = self.map_doc();
         let hidden = doc.hidden.remove(&id);
@@ -701,7 +714,7 @@ impl App {
                 theme::heading(&p, ui, "Hosty");
                 ui.label(
                     Text::new(format!("{} na mapie", on_map.len()))
-                        .size(12.)
+                        .size(theme::UI_TEXT)
                         .color(p.muted),
                 );
             });
@@ -721,12 +734,12 @@ impl App {
                 .iter()
                 .filter(|r| needle.is_empty() || r.search.contains(&needle))
                 .collect::<Vec<_>>();
+            ui.spacing_mut().item_spacing.y = 6.;
             let block = vec2(ui.available_width(), 46.);
             ScrollArea::vertical()
                 .id_salt("map-hosts")
                 .auto_shrink([false, false])
                 .show_rows(ui, block.y, list.len(), |ui, range| {
-                    ui.spacing_mut().item_spacing.y = 6.;
                     for row in &list[range] {
                         let id = row.h.id;
                         let c = card_of(row, &p);
@@ -745,12 +758,18 @@ impl App {
                                     if shown { p.accent2 } else { p.muted },
                                 );
                                 let left = rect.left() + 34.;
-                                let g = fit(ui, c.name, bold(13.), p.text, rect.width() - 52.);
+                                let g = fit(
+                                    ui,
+                                    c.name,
+                                    bold(theme::UI_TEXT),
+                                    p.text,
+                                    rect.width() - 52.,
+                                );
                                 ui.painter().galley(pos2(left, rect.top() + 5.), g, p.text);
                                 let g = fit(
                                     ui,
                                     if c.ip.is_empty() { c.mac } else { c.ip },
-                                    FontId::monospace(11.5),
+                                    FontId::monospace(theme::UI_TEXT),
                                     p.muted,
                                     rect.width() - 52.,
                                 );
@@ -886,7 +905,11 @@ impl App {
         if let Some(id) = selected {
             ui.horizontal_wrapped(|ui| {
                 if let Some(row) = self.rows.iter().find(|r| r.h.id == id) {
-                    ui.label(Text::new(short_name(row)).font(bold(13.)).color(p.accent2));
+                    ui.label(
+                        Text::new(short_name(row))
+                            .font(bold(theme::UI_TEXT))
+                            .color(p.accent2),
+                    );
                 }
                 if ui
                     .selectable_label(self.board.neighbors, "Tylko sąsiedzi")
@@ -1209,7 +1232,7 @@ impl App {
                     egui::StrokeKind::Inside,
                 );
                 let label = format!("+  {} urządzeń", members.len());
-                let g = fit(ui, &label, bold(13.), p.accent2, r.width() - 8.);
+                let g = fit(ui, &label, bold(theme::UI_TEXT), p.accent2, r.width() - 8.);
                 painter.galley(r.center() - g.size() / 2., g, p.accent2);
                 if response.clicked() {
                     board.expanded.insert(*parent);
@@ -1280,7 +1303,7 @@ impl App {
             let g = fit(
                 ui,
                 "Kliknij urządzenie docelowe · Esc anuluje",
-                bold(12.5),
+                bold(theme::UI_TEXT),
                 p.accent_text,
                 400.,
             );
@@ -1294,7 +1317,7 @@ impl App {
                 rect.center(),
                 egui::Align2::CENTER_CENTER,
                 "Przeciągnij hosty z listy po lewej na mapę.\nPołączenia dodasz z menu bloku (prawy przycisk) albo przyciskiem „Dodaj połączenie”.",
-                FontId::proportional(14.),
+                FontId::proportional(theme::UI_TEXT),
                 p.muted,
             );
         }
@@ -1328,7 +1351,7 @@ impl App {
         ];
         let mut x = rect.left() + 12.;
         for (text, color) in legend {
-            let g = fit(ui, text, FontId::proportional(12.), color, 200.);
+            let g = fit(ui, text, FontId::proportional(theme::UI_TEXT), color, 200.);
             let w = g.size().x;
             if x + w > rect.right() - 60. {
                 break;
@@ -1340,7 +1363,7 @@ impl App {
             rect.right_bottom() - vec2(12., 10.),
             egui::Align2::RIGHT_BOTTOM,
             format!("{:.0}%", board.zoom * 100.),
-            FontId::proportional(12.),
+            FontId::proportional(theme::UI_TEXT),
             p.muted,
         );
     }
@@ -1364,7 +1387,7 @@ impl App {
                         "{} · FDB pokazuje widoczność przez port, nie kabel",
                         wires.len()
                     ))
-                    .size(12.)
+                    .size(theme::UI_TEXT)
                     .color(p.muted),
                 );
             });
@@ -1383,14 +1406,13 @@ impl App {
             let widths = HEAD.map(|(_, f)| full * f);
             let cell = |ui: &mut Ui, w: f32, text: &str, color: C, mono: bool| {
                 let font = if mono {
-                    FontId::monospace(12.)
+                    FontId::monospace(theme::UI_TEXT)
                 } else {
-                    FontId::proportional(13.)
+                    FontId::proportional(theme::UI_TEXT)
                 };
-                let g = fit(ui, text, font, color, w - 8.);
-                let (r, _) = ui.allocate_exact_size(vec2(w, 26.), Sense::hover());
-                ui.painter()
-                    .galley(pos2(r.left(), r.center().y - g.size().y / 2.), g, color);
+                let (mut r, _) = ui.allocate_exact_size(vec2(w, 26.), Sense::hover());
+                r.max.x -= 8.;
+                theme::data_cell(ui, r, text, font, color);
             };
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 0.;
@@ -1406,6 +1428,7 @@ impl App {
                     .color(p.muted),
                 );
             }
+            ui.spacing_mut().interact_size.y = 27.;
             ScrollArea::vertical()
                 .id_salt("wires")
                 .auto_shrink([false, false])
@@ -1429,13 +1452,19 @@ impl App {
                             cell(ui, widths[6], w.certainty(), tone, false);
                             ui.spacing_mut().item_spacing.x = 4.;
                             if ui
-                                .add(egui::Button::new(Text::new("Edytuj").size(12.)).small())
+                                .add(
+                                    egui::Button::new(Text::new("Edytuj").size(theme::UI_TEXT))
+                                        .small(),
+                                )
                                 .clicked()
                             {
                                 acts.push(Act::Open(w.clone()));
                             }
                             if ui
-                                .add(egui::Button::new(Text::new("Usuń").size(12.)).small())
+                                .add(
+                                    egui::Button::new(Text::new("Usuń").size(theme::UI_TEXT))
+                                        .small(),
+                                )
                                 .clicked()
                             {
                                 acts.push(Act::Remove(w.key.clone()));
@@ -1609,23 +1638,25 @@ impl App {
         let mut keep = true;
         let mut save = false;
         let mut delete = false;
-        egui::Modal::new(egui::Id::unique("map-wire"))
-            .backdrop_color(C::from_black_alpha(if p.dark { 150 } else { 90 }))
-            .frame(card(&p).fill(p.card).inner_margin(Margin::same(20)))
-            .show(ctx, |ui| {
-                ui.set_width(460.);
-                ui.spacing_mut().item_spacing.y = 8.;
-                let title = match &d.key {
-                    None => "Nowe połączenie",
-                    Some(_) => "Połączenie",
-                };
-                ui.label(Text::new(title).font(bold(18.)).color(p.text));
+        let title = if d.key.is_some() {
+            "Połączenie"
+        } else {
+            "Nowe połączenie"
+        };
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("map-wire"),
+            chrome::Icon::Network,
+            title,
+            488.,
+            |ui| {
                 if let Some((_, _, src)) = &d.found {
                     ui.label(
                         Text::new(format!(
                             "Wykryte automatycznie ({src}). Puste pole portu oznacza port nieustalony: wpisz go ręcznie."
                         ))
-                        .size(12.)
+                        .size(theme::UI_TEXT)
                         .color(p.muted),
                     );
                 }
@@ -1641,9 +1672,13 @@ impl App {
                                 (&mut d.b, &mut d.b_port, d.found.as_ref().map(|f| &f.1))
                             };
                             ui.label(
-                                Text::new(if side == 0 { "Od urządzenia" } else { "Do urządzenia" })
-                                    .size(12.5)
-                                    .color(p.muted),
+                                Text::new(if side == 0 {
+                                    "Od urządzenia"
+                                } else {
+                                    "Do urządzenia"
+                                })
+                                .size(theme::UI_TEXT)
+                                .color(p.muted),
                             );
                             if manual {
                                 egui::ComboBox::from_id_salt(("wire-host", side))
@@ -1658,7 +1693,11 @@ impl App {
                                 ui.label(Text::new(label(*id)).color(p.text));
                             }
                             ui.end_row();
-                            ui.label(Text::new("Port fizyczny").size(12.5).color(p.muted));
+                            ui.label(
+                                Text::new("Port fizyczny")
+                                    .size(theme::UI_TEXT)
+                                    .color(p.muted),
+                            );
                             let hint = match found {
                                 Some(f) if !f.trim().is_empty() => format!("wykryto: {f}"),
                                 Some(_) => "nie wykryto, wpisz np. Gi0/1".into(),
@@ -1674,41 +1713,37 @@ impl App {
                             );
                             ui.end_row();
                         }
-                        ui.label(Text::new("Typ").size(12.5).color(p.muted));
+                        ui.label(Text::new("Typ").size(theme::UI_TEXT).color(p.muted));
                         theme::segmented(
                             &p,
                             ui,
                             &mut d.medium,
-                            &[(Medium::Eth, "Ethernet (ETH)"), (Medium::Fo, "Światłowód (FO)")],
+                            &[
+                                (Medium::Eth, "Ethernet (ETH)"),
+                                (Medium::Fo, "Światłowód (FO)"),
+                            ],
                             320.,
                         );
                         ui.end_row();
                     });
-                ui.add_space(6.);
-                ui.horizontal(|ui| {
-                    let ok = d.a != d.b;
-                    if ui
-                        .add_enabled(ok, primary(&p, "Zapisz"))
-                        .on_disabled_hover_text("Wybierz dwa różne urządzenia.")
-                        .clicked()
-                    {
-                        save = true;
-                    }
-                    if ui.add(ghost(&p, "Anuluj")).clicked() {
-                        keep = false;
-                    }
-                    if d.key.is_some() {
-                        ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                            if ui.add(ghost(&p, "Usuń połączenie")).clicked() {
-                                delete = true;
-                            }
-                        });
-                    }
-                });
-                if ui.input(|i| i.key_pressed(Key::Escape)) {
-                    keep = false;
+                if d.a == d.b {
+                    dialog::note(ui, p, "Wybierz dwa różne urządzenia.");
                 }
-            });
+                ui.separator();
+                ui.horizontal(|ui| {
+                    if d.key.is_some() && ui.add(ghost(&p, "Usuń połączenie")).clicked() {
+                        delete = true;
+                    }
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        save = ui.add_enabled(d.a != d.b, primary(&p, "Zapisz")).clicked();
+                        keep = !ui.add(ghost(&p, "Anuluj")).clicked();
+                    });
+                });
+            },
+        );
+        if close {
+            return;
+        }
         if save {
             store_draft(self.map_doc(), &d);
             self.map_changed();

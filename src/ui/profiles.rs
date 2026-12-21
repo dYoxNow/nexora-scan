@@ -23,6 +23,8 @@ pub(super) struct ProfileState {
     /// `ot`, `it`, `custom` (Własny niezapisany) albo identyfikator profilu użytkownika.
     pub id: String,
     pub dialog: Option<Dialog>,
+    dialog_error: String,
+    dialog_focused: bool,
     pub udp_ports: String,
     pub tcp_ping: bool,
     pub dns_names: bool,
@@ -276,13 +278,13 @@ impl App {
         Ok(())
     }
 
-    fn export_profile(&mut self) -> Result<()> {
+    pub(super) fn export_profile(&mut self) -> Result<()> {
         let p = self.current_profile()?;
         let json = p.to_json()?;
         self.export(&format!("Profil_{}", p.name), "json", json.as_bytes())
     }
 
-    fn import_profile(&mut self) -> Result<()> {
+    pub(super) fn import_profile(&mut self) -> Result<()> {
         let Some(path) = self.ask_open("Profil skanu", &["json"]) else {
             return Ok(());
         };
@@ -306,9 +308,11 @@ impl App {
         };
         let mut choice: Option<String> = None;
         let mut import = false;
-        ui.horizontal(|ui| {
+        let compact = width < 460.;
+        ui.horizontal_wrapped(|ui| {
             egui::ComboBox::from_id_salt("scan-profile")
-                .width((width - 230.).max(160.))
+                .width(if compact { width } else { width - 230. })
+                .truncate()
                 .selected_text(label)
                 .show_ui(ui, |ui| {
                     for b in profiles::builtin_profiles() {
@@ -401,91 +405,95 @@ impl App {
     }
 
     pub(super) fn profile_dialog(&mut self, ctx: &egui::Context) {
-        let Some(dialog) = self.profiles.dialog.clone() else {
+        let Some(mut form) = self.profiles.dialog.take() else {
             return;
         };
         let p = self.p;
-        let mut result: Option<Option<Dialog>> = None;
-        egui::Modal::new(egui::Id::unique("profile-dialog")).show(ctx, |ui| {
-            ui.set_width(380.);
-            match dialog.clone() {
-                Dialog::SaveAs(mut name)
-                | Dialog::Rename(mut name)
-                | Dialog::SaveTemplate(mut name) => {
-                    let title = match dialog {
-                        Dialog::SaveAs(_) => "Zapisz profil jako",
-                        Dialog::SaveTemplate(_) => "Zapisz projekt jako szablon",
-                        _ => "Zmień nazwę profilu",
-                    };
-                    ui.label(Text::new(title).font(bold(16.)));
-                    let r = ui.add(
-                        egui::TextEdit::singleline(&mut name)
-                            .min_size(vec2(0., theme::FIELD_H))
-                            .margin(Margin::ZERO)
-                            .align(egui::Align2::LEFT_CENTER)
-                            .desired_width(360.)
-                            .hint_text("np. Farma PV – falowniki"),
-                    );
-                    if matches!(dialog, Dialog::SaveTemplate(_)) {
-                        theme::caption(
-                            &p,
+        let (title, icon, action) = match form {
+            Dialog::SaveAs(_) => ("Zapisz profil jako", chrome::Icon::Compose, "Zapisz profil"),
+            Dialog::SaveTemplate(_) => (
+                "Zapisz projekt jako szablon",
+                chrome::Icon::Project,
+                "Zapisz szablon",
+            ),
+            Dialog::Rename(_) => ("Zmień nazwę profilu", chrome::Icon::Compose, "Zapisz"),
+            Dialog::Delete => ("Usuń profil", chrome::Icon::Trash, "Usuń profil"),
+        };
+        let template = matches!(form, Dialog::SaveTemplate(_));
+        let mut cancel = false;
+        let mut submit = false;
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("profile-dialog"),
+            icon,
+            title,
+            424.,
+            |ui| {
+                let mut enter = false;
+                let mut enabled = true;
+                match &mut form {
+                    Dialog::SaveAs(name) | Dialog::Rename(name) | Dialog::SaveTemplate(name) => {
+                        dialog::label(
                             ui,
-                            "Segmenty, profil i test separacji. Hasła i community nie trafiają do szablonu.",
+                            p,
+                            if template {
+                                "Nazwa szablonu"
+                            } else {
+                                "Nazwa profilu"
+                            },
                         );
+                        let r = ui.add(
+                            dialog::input(name, "np. Farma PV – falowniki")
+                                .char_limit(if template { 80 } else { 60 }),
+                        );
+                        if !self.profiles.dialog_focused {
+                            dialog::focus_name(ui, &r, name);
+                            self.profiles.dialog_focused = true;
+                        }
+                        if r.changed() {
+                            self.profiles.dialog_error.clear();
+                        }
+                        enabled = !name.trim().is_empty();
+                        enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                        if template {
+                            dialog::note(
+                                ui,
+                                p,
+                                "Szablon zawiera segmenty, profil i test separacji. Hasła i dane uwierzytelniające SNMP pozostają poza szablonem.",
+                            );
+                        }
                     }
-                    r.request_focus();
-                    let enter = r.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
-                    ui.horizontal(|ui| {
-                        if ui.add(primary(&p, "Zapisz")).clicked() || enter {
-                            match dialog {
-                                Dialog::SaveAs(_) => self.action(|s| s.save_profile_as(&name)),
-                                Dialog::SaveTemplate(_) => {
-                                    self.action(|s| s.save_project_template(&name));
-                                }
-                                _ => self.action(|s| s.rename_profile(&name)),
-                            }
-                            result = Some(None);
-                        }
-                        if ui.add(ghost(&p, "Anuluj")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Escape))
-                        {
-                            result = Some(None);
-                        }
-                    });
-                    if result.is_none() {
-                        result = Some(Some(match dialog {
-                            Dialog::SaveAs(_) => Dialog::SaveAs(name),
-                            Dialog::SaveTemplate(_) => Dialog::SaveTemplate(name),
-                            _ => Dialog::Rename(name),
-                        }));
-                    }
-                }
-                Dialog::Delete => {
-                    let name = self.selected_profile().map(|s| s.name).unwrap_or_default();
-                    ui.label(Text::new(format!("Usunąć profil „{name}”?")).font(bold(16.)));
-                    ui.label(
-                        Text::new("Skany wykonane tym profilem zachowują jego kopię.")
-                            .color(p.muted),
-                    );
-                    ui.horizontal(|ui| {
-                        if ui.add(primary(&p, "Usuń")).clicked() {
-                            self.action(Self::delete_profile);
-                            result = Some(None);
-                        }
-                        if ui.add(ghost(&p, "Anuluj")).clicked()
-                            || ui.input(|i| i.key_pressed(Key::Escape))
-                        {
-                            result = Some(None);
-                        }
-                    });
-                    if result.is_none() {
-                        result = Some(Some(Dialog::Delete));
+                    Dialog::Delete => {
+                        let name = self.selected_profile().map(|s| s.name).unwrap_or_default();
+                        ui.label(format!("Czy usunąć profil „{name}”?"));
+                        dialog::note(ui, p, "Wykonane skany zachowają kopię profilu.");
                     }
                 }
+                dialog::error(ui, p, &self.profiles.dialog_error);
+                (cancel, submit) =
+                    dialog::footer(ui, p, action, enabled, icon == chrome::Icon::Trash);
+                submit |= enter && enabled;
+            },
+        );
+        if !close && !cancel {
+            if !submit {
+                self.profiles.dialog = Some(form);
+                return;
             }
-        });
-        if let Some(next) = result {
-            self.profiles.dialog = next;
+            let result = match &form {
+                Dialog::SaveAs(name) => self.save_profile_as(name),
+                Dialog::Rename(name) => self.rename_profile(name),
+                Dialog::SaveTemplate(name) => self.save_project_template(name),
+                Dialog::Delete => self.delete_profile(),
+            };
+            if let Err(e) = result {
+                self.profiles.dialog_error = format!("{e:#}");
+                self.profiles.dialog = Some(form);
+                return;
+            }
         }
+        self.profiles.dialog_error.clear();
+        self.profiles.dialog_focused = false;
     }
 }

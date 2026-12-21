@@ -62,8 +62,20 @@ fn pages_are_independent_and_only_scan_has_the_action() {
     app.show_sample().unwrap();
     app.set_mode(&ctx, Mode::Dark);
     for size in [vec2(1366., 768.), vec2(1040., 640.)] {
-        for page in [0, 1, 2, 0] {
+        for (page, open) in [
+            (0, false),
+            (0, true),
+            (1, false),
+            (1, true),
+            (2, false),
+            (2, true),
+            (0, false),
+        ] {
             app.jump(page);
+            if app.panel_open() != open {
+                app.toggle_panel();
+            }
+            ctx.clear_animations();
             let mut output = ctx.run_ui(
                 egui::RawInput {
                     screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, size)),
@@ -79,6 +91,7 @@ fn pages_are_independent_and_only_scan_has_the_action() {
                     .any(|s| matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==label))
             };
             assert!(!output.shapes.iter().any(|shape| matches!(&shape.shape, egui::Shape::Text(t) if t.pos.x>chrome::RAIL && matches!(t.galley.text(),"Skan"|"Sieć"|"Przeglądy"))));
+            assert_eq!(has(app.panel_name().unwrap()), open, "{size:?} page {page}");
             assert_eq!(has("Skanuj ponownie"), page == 0, "{size:?} page {page}");
             assert_eq!(has("Połączenie"), page == 0);
             assert_eq!(has("Lista hostów"), page == 1);
@@ -176,6 +189,49 @@ fn large_review_virtualizes_and_searches_all_addresses() {
     }
     assert!((1..40).contains(&a.table_state.rendered));
     assert_eq!(a.table_state.selected, Some(a.rows[2].h.id));
+    ctx.clear_animations();
+    let mut previous = None;
+    for n in [0, 1, 2, 1, 0, 4900, 4899, 4900, 4899, 4999, 4998, 4999] {
+        a.navigate((1, Some(a.rows[n].h.id)), true);
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    vec2(1640., 900.),
+                )),
+                ..Default::default()
+            },
+            |ui| a.shell(ui),
+        );
+        out.textures_delta.clear();
+        let positions = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                egui::Shape::Text(t)
+                    if t.pos.x < 1100.
+                        && t.galley.text().starts_with("192.0.")
+                        && s.clip_rect.contains(t.pos + vec2(1., 6.)) =>
+                {
+                    Some((t.galley.text().to_owned(), t.pos.y))
+                }
+                _ => None,
+            })
+            .collect::<BTreeMap<_, _>>();
+        assert!(
+            positions.contains_key(&a.rows[n].fields[1]),
+            "host {n} {positions:?}"
+        );
+        if !matches!(n, 0 | 4900 | 4999)
+            && let Some(ref before) = previous
+        {
+            assert_eq!(
+                before, &positions,
+                "Tabela przesunięta mimo widocznego hosta {n}"
+            );
+        }
+        previous = Some(positions);
+    }
 }
 
 #[test]
@@ -521,6 +577,15 @@ fn title_bar_controls_and_menu() {
     let x = 1366. - 138. - 26.;
     frame(x, Some(true), false);
     frame(x, Some(false), false);
+    // Sprawdź ruch panelu i dopiero po zakończeniu animacji otwórz menu.
+    let mut positions = Vec::new();
+    for _ in 0..20 {
+        let out = frame(x, None, false);
+        if let Some(pos) = locate(&out, "Profil skanu") {
+            positions.push(pos);
+        }
+    }
+    assert!(positions.windows(2).any(|pair| pair[0] > pair[1]));
     let shown = frame(x, None, false);
     assert!(locate(&shown, "Profil skanu").is_some());
     let file = locate(&shown, "Plik").unwrap();
@@ -608,8 +673,8 @@ fn scan_page_reflows_without_import_or_listen_controls() {
     a.set_mode(&ctx, Mode::Dark);
     a.preset = scan::Preset::Custom;
     a.profile = Profile::Custom(a.custom);
-    let mut baseline = None;
     for (width, open) in [
+        (1040., false),
         (1916., false),
         (1460., false),
         (1040., true),
@@ -617,6 +682,7 @@ fn scan_page_reflows_without_import_or_listen_controls() {
         (1916., true),
     ] {
         a.scan_options = open;
+        ctx.clear_animations();
         let mut input = egui::RawInput {
             screen_rect: Some(egui::Rect::from_min_size(
                 egui::Pos2::ZERO,
@@ -652,23 +718,23 @@ fn scan_page_reflows_without_import_or_listen_controls() {
         }
         if !open {
             assert!(!labels.contains_key("Profil skanu"));
-            let span = labels["Skanuj"].x - range.x;
-            assert_eq!(span, *baseline.get_or_insert(span));
-            if width == 1916. {
-                let column_left = chrome::RAIL + (width - chrome::RAIL) * 0.25;
-                assert!((range.x - column_left).abs() < 80.);
-            }
+            let available = width - chrome::RAIL;
+            let gap = 2. * App::page_margin(available);
+            let free = ((available - (1916. - chrome::RAIL) * 2. / 3.) / 2.).max(0.);
+            let start = chrome::RAIL + free + gap;
+            let end = width - free - gap;
+            assert!((range.x - start - 30.).abs() < 5.);
+            assert!((end - 120. ..end).contains(&labels["Skanuj"].x));
             continue;
         }
         let profile = labels["Profil skanu"];
         let options = labels["Opcje dodatkowe"];
         let ot = labels["Zapytania do sterowników OT"];
         let left = if width < 1304. { 0. } else { chrome::RAIL };
-        let split = (width + left) / 2.;
+        let split = left + (width - left) * 2. / 3.;
         assert!(range.x < left + 85. && labels["Skanuj"].x < split);
         assert!(
-            profile.x > split
-                && profile.x < split + 70.
+            (profile.x - split - 2. * App::page_margin(width - left) - 28.).abs() < 5.
                 && options.y > profile.y
                 && ot.y > options.y
         );
@@ -747,6 +813,7 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
                 a.table_state.focus(a.rows[i].h.id);
                 a.table_state.tab = tab;
             }
+            ctx.clear_animations();
             frame(&mut a, &ctx, size);
             let mut out = ctx.run_ui(
                 egui::RawInput {
@@ -776,7 +843,8 @@ fn host_panel_is_right_of_the_table_and_stable_across_tabs() {
             });
             assert_eq!(title.is_some(), n.is_some());
             if let Some(title) = title {
-                assert!(title.x > size.x * 0.5);
+                let left = if size.x < 1304. { 0. } else { chrome::RAIL };
+                assert!(title.x > left + (size.x - left) * 2. / 3.);
                 assert_eq!(*baseline.get_or_insert(*header), *header);
             }
             assert!(!out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if matches!(t.galley.text(),"Zmiana"|"Widziany"))));
@@ -910,6 +978,99 @@ fn adapter_table_shows_six_rows_and_persists_dragged_widths() {
 }
 
 #[test]
+fn selection_does_not_change_adapter_or_open_host() -> Result<()> {
+    use egui::{Event, PointerButton, Pos2, Rect, Shape};
+    let ctx = egui::Context::default();
+    let mut a = App::default();
+    a.show_sample()?;
+    a.set_mode(&ctx, Mode::Dark);
+    a.cards = vec![
+        lab_card(),
+        Adapter {
+            name: "WifiTest".into(),
+            guid: "B".into(),
+            ..lab_card()
+        },
+    ];
+    a.card = 0;
+    let frame = |app: &mut App, table: bool, events| {
+        let mut out = ctx.run_ui(
+            egui::RawInput {
+                screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(1280., 770.))),
+                events,
+                ..Default::default()
+            },
+            |ui| {
+                if table {
+                    app.network(ui);
+                } else if let Some(index) = app.adapter_table(ui) {
+                    app.card = index;
+                }
+            },
+        );
+        out.textures_delta.clear();
+        let labels = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                Shape::Text(t) if s.clip_rect.contains(t.visual_bounding_rect().center()) => {
+                    Some((t.galley.text().to_owned(), t.visual_bounding_rect()))
+                }
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        (labels, out.platform_output.commands)
+    };
+    let click = |pos, pressed| Event::PointerButton {
+        pos,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Default::default(),
+    };
+    let press = |app: &mut App, table, pos| {
+        frame(app, table, vec![Event::PointerMoved(pos)]);
+        frame(app, table, vec![click(pos, true)]);
+        frame(app, table, vec![click(pos, false)]);
+    };
+    let (labels, _) = frame(&mut a, false, vec![]);
+    let name = labels.iter().find(|(t, _)| t == "WifiTest").unwrap().1;
+    let start = name.left_center() - vec2(1., 0.);
+    let end = name.right_center() + vec2(2., 0.);
+    frame(&mut a, false, vec![Event::PointerMoved(start)]);
+    frame(&mut a, false, vec![click(start, true)]);
+    frame(&mut a, false, vec![Event::PointerMoved(end)]);
+    frame(&mut a, false, vec![click(end, false)]);
+    let (_, commands) = frame(&mut a, false, vec![Event::Copy]);
+    assert!(
+        commands
+            .iter()
+            .any(|c| matches!(c,egui::OutputCommand::CopyText(t) if t.contains("WifiTest"))),
+        "{commands:?}"
+    );
+    press(&mut a, false, name.center());
+    assert_eq!(a.card, 0);
+    press(&mut a, false, egui::pos2(17., name.center().y));
+    assert_eq!(a.card, 1);
+    a.table_state.collapse();
+    a.view = View::L3;
+    frame(&mut a, true, vec![]);
+    let (labels, _) = frame(&mut a, true, vec![]);
+    let ip = labels
+        .iter()
+        .find(|(t, _)| *t == a.rows[0].fields[1])
+        .unwrap()
+        .1;
+    let details = labels.iter().find(|(t, _)| t == "Szczegóły").unwrap().1;
+    assert!((ip.center().y - details.center().y).abs() < 4.);
+    press(&mut a, true, ip.center());
+    assert!(!a.table_state.panel);
+    press(&mut a, true, details.center());
+    assert!(a.table_state.panel);
+    assert_eq!(a.table_state.selected, Some(a.rows[0].h.id));
+    Ok(())
+}
+
+#[test]
 fn adapter_table_keyboard_selection() {
     let ctx = egui::Context::default();
     let mut a = App {
@@ -917,6 +1078,8 @@ fn adapter_table_keyboard_selection() {
             lab_card(),
             Adapter {
                 name: "Wi-Fi".into(),
+                guid: "WIFI".into(),
+                status: 1,
                 ..Default::default()
             },
         ],
@@ -1280,4 +1443,23 @@ fn interrupted_scan_resumes_in_the_same_visit_and_then_counts_as_done() -> Resul
     assert!(app.resumable().is_none());
     assert_eq!(app.build_summary().interrupted, 0);
     Ok(())
+}
+
+#[test]
+fn normal_text_contrast() {
+    fn luminance(c: C) -> f32 {
+        let rgb = egui::Rgba::from(c);
+        0.2126 * rgb.r() + 0.7152 * rgb.g() + 0.0722 * rgb.b()
+    }
+    for p in [theme::DARK, theme::LIGHT, theme::CONTRAST] {
+        for fg in [p.text, p.muted, p.accent2] {
+            for bg in [p.rail, p.bg, p.raised, p.card, p.surface] {
+                let (x, y) = (luminance(fg), luminance(bg));
+                assert!(
+                    (x.max(y) + 0.05) / (x.min(y) + 0.05) >= 4.5,
+                    "{fg:?} {bg:?}"
+                );
+            }
+        }
+    }
 }

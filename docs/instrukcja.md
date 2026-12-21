@@ -1,12 +1,16 @@
-# Nexora Scan 3.4.0 · instrukcja
+# Nexora Scan 3.5.0 · instrukcja
 
 ## 1. Projekt
 
 Rozpakuj paczkę na lokalnym dysku i uruchom **nexora-scan.exe**. Program działa z uprawnieniami zwykłego użytkownika.
 
-Program otwiera się w zmaksymalizowanym oknie z ciemnym motywem. Pasek tytułu zawiera przyciski panelu projektów, **Wstecz** i **Dalej** oraz menu **Plik**, **Edytuj**, **Widok** i **Pomoc**. W menu **Widok** możesz też przechodzić między sekcjami. U góry panelu znajdziesz ustawienia i zakładki **Skan**, **Sieć** i **Przeglądy**. Nad zakładkami znajduje się **Szukaj w aplikacji** (Ctrl+F). Wyszukasz widoki i ustawienia, foldery i projekty według nazw oraz hosty i przeglądy otwartego projektu. Wybierz wynik strzałkami i zatwierdź Enterem. Esc zamyka wyszukiwarkę. Przyciski **Nowy projekt** i **Otwórz** są na dole panelu. Dwukrotne kliknięcie pustego miejsca na pasku tytułu przełącza rozmiar okna. Przeciągnij ten pasek, aby przesunąć okno.
+Przy pierwszym uruchomieniu utwórz PIN aplikacji z 4 lub 6 cyfr. Aplikacja blokuje się po 15 minutach bezczynności. Po pięciu nieudanych próbach kolejną próbę możesz podjąć po 15 minutach. W ustawieniach znajdziesz zapamiętane hasła projektów, import i eksport kopii zapasowych oraz opcje automatycznej rotacji dwóch kopii dziennych i dwóch tygodniowych.
 
-W sekcji **Ostatnie** kliknij pinezkę przy projekcie, aby dodać go do **Przypiętych**. Kliknij pinezkę ponownie, aby go odpiąć. Sekcje **Przypięte**, **Ostatnie** i **Foldery** mają stałe nagłówki i oddzielnie przewijaną zawartość. Możesz przypiąć dowolną liczbę projektów. Jednocześnie widać do 10 przypiętych projektów. **Ostatnie** przechowują 10 ostatnio otwieranych projektów. Ikona koła zębatego obok nazwy Nexora Scan otwiera ustawienia.
+W lewym menu wybierz **Nowy projekt**. Aby dodać projekt spoza biblioteki, użyj **Otwórz lub importuj**. Po odblokowaniu pliku wybierz folder docelowy. Gdy nazwa jest zajęta, wybierz aktualizację albo nadaj nową nazwę. Przy aktualizacji może być potrzebne hasło istniejącego projektu.
+
+Widok **Projekty** (Ctrl+4) umożliwia przeszukiwanie drzewa folderów, sortowanie i filtrowanie projektów. Menu **…** zawiera działania dla wybranej pozycji. Na pasku widać trzy ostatnie projekty. Pełna historia w widoku **Projekty** obejmuje do dziesięciu pozycji. Kliknij pinezkę, aby przypiąć lub odpiąć projekt. Po przypięciu więcej niż czterech projektów przewiń listę **Przypięte**.
+
+Naciśnij Ctrl+F, aby wyszukać widok, polecenie lub projekt. Wpisz **Sieć:**, aby ograniczyć wyniki do jednej sekcji. Wybierz wynik strzałkami i zatwierdź Enterem. Esc zamyka wyszukiwarkę.
 
 Wybierz **Edytuj → Ustawienia → Wybierz folder**. Panel **Projekty** pokazuje wybrany katalog i jego zawartość. Wybierz folder, użyj **+** obok nagłówka **Foldery**, wpisz nazwę i zatwierdź Enterem. **Plik → Nowy projekt** proponuje zapis w zaznaczonym folderze. Okrągła strzałka obok **Foldery** odświeża katalog i rozwinięte podfoldery. Zielony znacznik potwierdza odczyt. Czerwony krzyżyk oznacza błąd, którego opis znajdziesz na pasku stanu. Otwarcie projektu rozwija jego listę hostów. Wybierz hosta, aby pokazać szczegóły na stronie **Sieć**.
 
@@ -23,7 +27,7 @@ Przeciągnij folder lub plik projektu na folder docelowy. Przenosi to rzeczywist
 
 ### Hasło i kopie projektów
 
-Przy tworzeniu projektu lub pierwszym zapisie wyników wpisz dwukrotnie hasło o długości co najmniej 8 znaków. Wymagana jest przynajmniej jedna litera, jedna cyfra i jeden znak specjalny. Wybierz unikalną, długą frazę i zachowaj ją w menedżerze haseł. **Nie ma funkcji resetowania hasła.** Zamknięta kłódka oznacza, że projekt wymaga hasła. Otwarta kłódka oznacza, że możesz wracać do projektu bez wpisywania hasła do końca sesji. Program przechowuje klucze w pamięci. Zakończ aplikację, aby ponownie zablokować wszystkie projekty. Starsze projekty bez szyfrowania nie mają kłódki. Ten sam plik i hasło działają na innym komputerze z wersją Nexora Scan obsługującą szyfrowanie.
+Przy tworzeniu projektu lub pierwszym zapisie wyników wpisz dwukrotnie hasło o długości co najmniej 8 znaków. Wymagana jest przynajmniej jedna litera, jedna cyfra i jeden znak specjalny. Wybierz unikalną, długą frazę i zachowaj ją w menedżerze haseł. **Nie ma funkcji resetowania hasła.** Zamknięta kłódka oznacza, że projekt wymaga hasła. Po zalogowaniu PIN-em projekty z zapamiętanym hasłem są dostępne bez ponownego wpisywania hasła. Starsze projekty bez szyfrowania nie mają kłódki. Ten sam plik i hasło działają na innym komputerze z wersją Nexora Scan obsługującą szyfrowanie.
 
 Aby zmienić hasło w tym samym pliku, wybierz **Foldery → … → Zmień hasło**. Wpisz dotychczasowe hasło, a następnie dwukrotnie nowe. Aby zachować osobny plik, wybierz **Plik → Zapisz kopię** i ustaw hasło dla kopii. Oryginał zachowuje dotychczasowe hasło. Starsze projekty SQLite otwierają się tylko do odczytu. Zapisz zaszyfrowaną kopię i sprawdź, czy można ją ponownie otworzyć. Oryginalny plik pozostaje nieszyfrowany.
 
@@ -33,11 +37,11 @@ Program szyfruje zawartość projektu za pomocą AES-256-GCM. Klucz wyprowadza z
 
 Nazwy folderów i projektów mogą zawierać litery, w tym polskie, cyfry, spacje i znaki `- _ . ( ) [ ]`. Kropka i spacja nie mogą być na początku ani końcu. Nazwy urządzeń Windows, np. CON czy LPT1, są zastrzeżone. Limit wynosi 80 jednostek UTF-16 dla nazwy bez rozszerzenia i 240 dla pełnej ścieżki. Przy rozpakowywaniu archiwum wybierz krótki katalog docelowy. Długość całej ścieżki zależy też od jego nazwy.
 
-Listy przypiętych i ostatnich projektów oraz drzewo folderów mają niezależne pionowe paski przewijania. Gdy drzewo jest za szerokie, na dole pojawia się również pasek poziomy.
+Lista przypiętych projektów i drzewo folderów mają niezależne pionowe paski przewijania. Gdy drzewo jest za szerokie, na dole pojawia się również pasek poziomy.
 
 ## 2. Skan
 
-W widokach **Skan**, **Sieć** i **Przeglądy** treść jest wyśrodkowana. Podczas zmniejszania okna najpierw zwężają się marginesy. W widoku **Skan** po otwarciu opcji lewą połowę obszaru roboczego zajmują interfejsy i zakres adresów, a prawą ustawienia skanu. Kliknij ikonę panelu obok przycisku minimalizacji lub naciśnij **Ctrl+Shift+B**, aby wyświetlić profil, dodatkowe opcje i zapytania OT. Na wąskim ekranie panel opcji tymczasowo zajmuje miejsce panelu projektów. Zamknięcie opcji przywraca poprzedni układ.
+W widokach **Skan**, **Sieć** i **Przeglądy** treść jest wyśrodkowana. Podczas zmniejszania okna najpierw zwężają się marginesy. W widoku **Skan** po otwarciu opcji interfejsy i zakres adresów zajmują dwie trzecie obszaru roboczego, a ustawienia skanu pozostałą część. Kliknij ikonę panelu obok przycisku minimalizacji lub naciśnij **Ctrl+Shift+B**, aby wyświetlić profil, dodatkowe opcje i zapytania OT. Na wąskim ekranie panel opcji tymczasowo zajmuje miejsce panelu projektów. Zamknięcie opcji przywraca poprzedni układ.
 
 Jeśli wcześniej wybrano wycofany tryb pasywny, skanowanie pozostanie zablokowane do ręcznego wyboru profilu. Zapisane wcześniej przeglądy pozostają dostępne.
 
@@ -84,7 +88,7 @@ Sekcja **Sieć** pokazuje listę hostów z lokalną wyszukiwarką i kolumnami **
 
 Kliknij nagłówek, aby posortować kolumnę. Kolejne kliknięcie odwraca kierunek. Przeciągnij prawą krawędź nagłówka, aby zmienić szerokość. Dwuklik przywraca domyślną szerokość.
 
-Kliknij wiersz lub zaznacz go klawiaturą i naciśnij Enter. Najechanie na wiersz nie wyświetla dymka. Karta otwiera się w prawym panelu. Możesz ją schować i ponownie wyświetlić bez utraty wyboru za pomocą ikony obok minimalizacji lub skrótu **Ctrl+Shift+B**. W zakładce **Dane** znajdziesz nazwę, kategorię, rolę, IP, MAC, lokalizację i dane sprzętu. Zakładka **Więcej** zawiera dodatkowe parametry i notatkę. Przy zmianie hosta zachowuje aktywną zakładkę. Dłuższą zawartość przewiniesz wewnątrz karty. Aby wyczyścić wybór, wybierz ten sam wiersz ponownie, kliknij × lub naciśnij Esc. W polu **Kategoria** wybierz typ urządzenia lub **Bez kategorii**. Program nie przypisuje kategorii na podstawie portów, producenta ani usług. Filtr **Porty i usługi OT** dotyczy samych wyników przeglądu.
+Kliknij **Szczegóły** w wierszu hosta. Najechanie na wiersz nie wyświetla dymka. Karta otwiera się w prawym panelu. Możesz ją schować i ponownie wyświetlić bez utraty wyboru za pomocą ikony obok minimalizacji lub skrótu **Ctrl+Shift+B**. W zakładce **Dane** znajdziesz nazwę, kategorię, rolę, IP, MAC, lokalizację i dane sprzętu. Zakładka **Więcej** zawiera dodatkowe parametry i notatkę. Przy zmianie hosta zachowuje aktywną zakładkę. Dłuższą zawartość przewiniesz wewnątrz karty. Aby wyczyścić wybór, wybierz ten sam wiersz ponownie, kliknij × lub naciśnij Esc. W polu **Kategoria** wybierz typ urządzenia lub **Bez kategorii**. Program nie przypisuje kategorii na podstawie portów, producenta ani usług. Filtr **Porty i usługi OT** dotyczy samych wyników przeglądu.
 
 W **Adresach** i **Dodatkowych danych urządzenia** możesz poprawić IP, MAC, numer seryjny, system, VLAN, segment, trasę, podsieć, bramę, protokół i wyjście. Wyczyść pole, aby wrócić do odczytu. Zmiany IP i MAC dotyczą opisu hosta i jego adresów na liście oraz w tabeli hostów. Dopasowanie hostów, historia i pomiary korzystają z oryginalnych danych. Przed kolejnym pomiarem sprawdź adres źródłowy.
 
@@ -165,7 +169,7 @@ Kreator nowego projektu proponuje szablony wbudowane i własne. **Plik → Zapis
 | F5 | Skanuj na stronie Skan |
 | Ctrl+M | Wskaż element do przeniesienia, potem folder docelowy |
 | Esc | Zatrzymaj skan, zwiń karty hostów |
-| Ctrl+1–3 | Skan, Sieć, Przeglądy |
+| Ctrl+1–4 | Skan, Sieć, Przeglądy, Projekty |
 | Ctrl+F | Szukaj w aplikacji |
 | Ctrl+S | Zapisz projekt lub niezapisane zmiany |
 | Ctrl+E | Eksport hostów do CSV |
