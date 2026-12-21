@@ -426,6 +426,30 @@ pub(super) struct Row {
     pub change: usize,
     pub tooltip: String,
 }
+/// Keep actual conflicts and separate networks visible. Only suppress a
+/// historical row when all its addresses already have a current occupant.
+pub(super) fn append_history(
+    current: &mut Vec<Row>,
+    history: Vec<Row>,
+    mut occupied: BTreeSet<(Uuid, IpAddr)>,
+) {
+    if history.is_empty() {
+        return;
+    }
+    occupied.extend(
+        current
+            .iter()
+            .flat_map(|row| row.ips.iter().map(move |ip| (row.segment, *ip))),
+    );
+    current.extend(history.into_iter().filter(|row| {
+        row.ips.is_empty()
+            || row
+                .ips
+                .iter()
+                .any(|ip| !occupied.contains(&(row.segment, *ip)))
+    }));
+}
+
 pub(super) fn rows(r: &Review, d: &Changes) -> Vec<Row> {
     let lookup = index(&r.scan);
     let alerts = warnings(&r.scan);
@@ -694,6 +718,7 @@ pub(super) fn fit_columns(widths: [f32; 5], avail: f32) -> [f32; 5] {
 }
 
 pub(super) struct TableState {
+    pub(super) removal: Option<(Uuid, Uuid, String)>,
     pub widths: [f32; 5],
     /// Wybrane kolumny (indeksy w `CATALOG`), zapisywane w ustawieniach jako `columns3`.
     pub columns: [usize; 5],
@@ -708,6 +733,7 @@ pub(super) struct TableState {
 impl Default for TableState {
     fn default() -> Self {
         Self {
+            removal: None,
             widths: DEFAULT_COLUMNS.map(|c| CATALOG[c].2),
             columns: DEFAULT_COLUMNS,
             selected: None,
@@ -881,6 +907,7 @@ impl TableState {
 /// Akcje wykonywane po narysowaniu panelu hosta.
 #[derive(Default)]
 struct CardActions {
+    remove: bool,
     tab: usize,
     save: bool,
     full: Option<IpAddr>,
@@ -1712,6 +1739,17 @@ impl App {
             if self.detail(&mut details, &mut host, &mut actions, &wires, &findings) {
                 changed = Some(host);
             }
+            if actions.remove
+                && let Some(&visit) = self.project.review_visits.get(self.current)
+            {
+                let label = self
+                    .rows
+                    .iter()
+                    .find(|r| r.h.id == id)
+                    .map(|row| format!("{}  {}  {}", row.fields[1], row.fields[5], row.fields[2]))
+                    .unwrap_or_else(|| id.to_string());
+                self.table_state.removal = Some((visit, id, label));
+            }
         } else {
             ui.centered_and_justified(|ui| {
                 ui.label(
@@ -1818,7 +1856,7 @@ impl App {
         } else {
             &name
         };
-        let heading = width - if self.dirty.host { 148. } else { 82. };
+        let heading = (width - if self.dirty.host { 148. } else { 115. }).max(34.);
         ui.horizontal(|ui| {
             let (badge, response) = ui.allocate_exact_size(vec2(22., 34.), egui::Sense::hover());
             h.category.paint(ui, badge.center(), p.accent2);
@@ -1839,6 +1877,17 @@ impl App {
             );
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                 let size = vec2(27., 28.);
+                if !self.dirty.host {
+                    actions.remove = chrome::tool(
+                        ui,
+                        p,
+                        chrome::Icon::Trash,
+                        "Usuń hosta z tego przeglądu",
+                        size,
+                        self.can_change_hosts(),
+                    )
+                    .clicked();
+                }
                 if let Some(ip) = ip {
                     let minutes = 65_535 * 4 / self.profile.limits().per_second.max(1) / 60;
                     if chrome::tool(
@@ -2231,6 +2280,87 @@ pub(super) const CARD_TABS: [(usize, &str); 6] = [
     (5, "Ustalenia"),
     (3, "Historia"),
 ];
+
+impl App {
+    pub(super) fn can_change_hosts(&self) -> bool {
+        self.project.db.is_some()
+            && !self.project.locked()
+            && !self.busy()
+            && self.pending.is_none()
+            && !self.dirty.host
+    }
+
+    pub(super) fn removed_in_review(&self) -> Option<&BTreeSet<Uuid>> {
+        self.project
+            .removed_hosts
+            .get(self.project.review_visits.get(self.current)?)
+    }
+
+    pub(super) fn set_removed_host(&mut self, visit: Uuid, host: Option<Uuid>) -> Result<()> {
+        ensure!(
+            self.can_change_hosts() && self.project.review_visits.get(self.current) == Some(&visit),
+            "Nie można teraz zmienić tego przeglądu."
+        );
+        let mut ids = self.project.removed_hosts.clone();
+        if let Some(id) = host {
+            ensure!(
+                self.rows.iter().any(|r| r.h.id == id),
+                "Host nie jest już widoczny."
+            );
+            ids.entry(visit).or_default().insert(id);
+        } else {
+            ids.remove(&visit);
+        }
+        self.project
+            .db
+            .as_mut()
+            .context("Brak projektu")?
+            .set_meta("ui.removed_hosts.v1", &serde_json::to_string(&ids)?)?;
+        self.project.removed_hosts = ids;
+        self.project.rebuild();
+        self.history.clear();
+        self.table_state.collapse();
+        self.refresh();
+        self.message = if host.is_some() {
+            "Usunięto hosta z przeglądu. Przywracanie w menu Edytuj."
+        } else {
+            "Przywrócono hosty w tym przeglądzie."
+        }
+        .into();
+        Ok(())
+    }
+
+    pub(super) fn confirm_host_removal(&mut self, ctx: &egui::Context) {
+        let Some((visit, id, label)) = self.table_state.removal.clone() else {
+            return;
+        };
+        let (mut cancel, mut yes) = (false, false);
+        let close = dialog::show(
+            ctx,
+            self.p,
+            egui::Id::unique("remove-host"),
+            chrome::Icon::Trash,
+            "Usunąć hosta z przeglądu?",
+            440.,
+            |ui| {
+                ui.label(Text::new(label.trim()).font(bold(theme::UI_TEXT)));
+                dialog::note(
+                    ui,
+                    self.p,
+                    "Host zniknie z tego przeglądu. Zachowasz dane źródłowe i pozostałe przeglądy. Nowy skan może wykryć go ponownie. Usunięte hosty przywrócisz w menu Edytuj.",
+                );
+                (cancel, yes) =
+                    dialog::footer(ui, self.p, "Usuń hosta", self.can_change_hosts(), true);
+            },
+        );
+        if cancel || close || yes {
+            self.table_state.removal = None;
+        }
+        if yes && !close && !cancel {
+            self.action(|s| s.set_removed_host(visit, Some(id)));
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {

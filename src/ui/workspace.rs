@@ -802,6 +802,17 @@ impl App {
             if item(ui, "Wyczyść filtry", "", data) {
                 self.filters.clear();
             }
+            if self.removed_in_review().is_some_and(|ids| !ids.is_empty())
+                && item(
+                    ui,
+                    "Przywróć usunięte hosty z przeglądu",
+                    "",
+                    self.can_change_hosts(),
+                )
+                && let Some(&visit) = self.project.review_visits.get(self.current)
+            {
+                self.action(|s| s.set_removed_host(visit, None));
+            }
             ui.menu_button("Dziennik", |ui| {
                 setup(ui);
                 ui.checkbox(&mut self.term.verbose, crate::i18n::tr("Pełny dziennik"));

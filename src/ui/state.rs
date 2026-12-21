@@ -256,7 +256,13 @@ impl Project {
             .collect();
         let actions = crate::actions::Actions::parse(db.meta(crate::actions::META)?.as_deref());
         let template = crate::templates::project_copy(db.meta(crate::templates::META)?.as_deref());
+        let removed_hosts = db
+            .meta("ui.removed_hosts.v1")?
+            .map(|s| serde_json::from_str(&s))
+            .transpose()?
+            .unwrap_or_default();
         let mut project = Self {
+            removed_hosts,
             site,
             path,
             decisions,
@@ -306,7 +312,23 @@ impl Project {
                 .iter()
                 .filter_map(|id| self.scans.iter().find(|r| r.scan.id == *id))
                 .collect();
-            reviews.push(crate::visits::merged(v, &parts, |id| self.segment_of(id)));
+            let mut review = crate::visits::merged(v, &parts, |id| self.segment_of(id));
+            if let Some(ids) = self.removed_hosts.get(&v.id) {
+                review.hosts.retain(|h| !ids.contains(&h.id));
+                review
+                    .scan
+                    .observations
+                    .retain(|o| !ids.contains(&o.host_id));
+                review
+                    .scan
+                    .services
+                    .retain(|svc| !ids.contains(&svc.host_id));
+                review
+                    .scan
+                    .links
+                    .retain(|link| !ids.contains(&link.a_host) && !ids.contains(&link.b_host));
+            }
+            reviews.push(review);
             ids.push(v.id);
         }
         self.reviews = reviews;
@@ -399,6 +421,7 @@ impl App {
             .as_ref()
             .and_then(|db| db.meta("ui.terminal").ok().flatten());
         self.term.restore(terminal.as_deref());
+        self.table_state.removal = None;
         self.table_state.collapse();
         self.view = View::L3;
         self.pending = None;
@@ -448,20 +471,51 @@ impl App {
                 Err(err) => self.message = err.to_string(),
             }
         }
+        let mut historical = Vec::new();
+        let mut occupied = BTreeSet::new();
         if let Some(prev) = self.previous.and_then(|i| self.project.reviews.get(i)) {
             self.delta = if self.previous == self.current.checked_sub(1) {
                 self.history[self.current - 1].clone()
             } else {
                 diff(prev, now)
             };
+            if let Some(removed) = self
+                .project
+                .review_visits
+                .get(self.current)
+                .and_then(|v| self.project.removed_hosts.get(v))
+            {
+                // A manual removal must not bring an older occupant of the same address back.
+                if let Some(visit) = self.project.visit_at(self.current) {
+                    for r in self
+                        .project
+                        .scans
+                        .iter()
+                        .filter(|r| visit.scans.contains(&r.scan.id))
+                    {
+                        let segment = self.project.segment_of(r.scan.id);
+                        for o in &r.scan.observations {
+                            if o.key == crate::model::ObservationKey::Ip
+                                && removed.contains(&o.host_id)
+                                && let Ok(ip) = o.value.parse::<std::net::IpAddr>()
+                            {
+                                occupied.insert((segment, ip));
+                            }
+                        }
+                    }
+                }
+                self.delta.missing.retain(|id| !removed.contains(id));
+                self.delta.unchecked.retain(|id| !removed.contains(id));
+            }
             let mut gone = hosts::rows(prev, &self.delta);
             gone.retain(|row| {
                 self.delta.missing.contains(&row.h.id) || self.delta.unchecked.contains(&row.h.id)
             });
-            self.rows.extend(gone);
+            historical = gone;
         }
         self.map = Map::from_review(now);
-        self.rows.extend(hosts::rows(now, &self.delta));
+        self.rows = hosts::rows(now, &self.delta);
+        hosts::append_history(&mut self.rows, historical, occupied);
         self.fill_audit_columns();
         self.table_state.sort(&mut self.rows);
     }
@@ -888,7 +942,12 @@ impl App {
         if let Some(search) = &mut self.search {
             search.dirty = true;
         }
-        for r in &mut self.project.reviews {
+        for r in self
+            .project
+            .reviews
+            .iter_mut()
+            .chain(&mut self.project.scans)
+        {
             if let Some(old) = r.hosts.iter_mut().find(|old| old.id == h.id) {
                 old.copy_description(h);
             }

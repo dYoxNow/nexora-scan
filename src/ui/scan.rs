@@ -44,6 +44,11 @@ pub(super) struct Live {
     pub notes: Vec<String>,
     pub rate: f32,
     progress: f32,
+    tcp_planned: bool,
+    tcp_ping: bool,
+    late_pass: bool,
+    last_advance: Instant,
+    waiting_reported: bool,
     ot_tcp: Vec<&'static str>,
     ports: Vec<u16>,
     sample: (Instant, u64),
@@ -66,11 +71,76 @@ impl Live {
             0.
         };
         let (from, to) = match self.phase {
+            // The same phase emits independent counters, each starting at one.
+            Phase::Discovery if self.discovered => (0.86, 0.90),
+            Phase::Discovery if self.tcp_ping => (0.20, 0.40),
+            Phase::Discovery if self.tcp_planned => (0., 0.20),
             Phase::Discovery => (0., 0.4),
+            Phase::Ports if self.late_pass => (0.90, 0.92),
+            Phase::Ports if self.tcp_planned => (0.40, 0.86),
             Phase::Ports => (0.4, 0.92),
             Phase::Services => (0.92, 0.99),
         };
         self.progress = self.progress.max(from + (to - from) * f);
+    }
+
+    fn reset_counter(&mut self, phase: Phase, total: usize) {
+        self.phase = phase;
+        self.total = total;
+        self.done = 0;
+        self.last_advance = Instant::now();
+        self.waiting_reported = false;
+        self.update_progress();
+    }
+
+    fn report_count(&mut self, phase: Phase, done: usize, total: usize, term: &mut Terminal) {
+        if self.phase != phase || self.total != total {
+            self.reset_counter(phase, total);
+        }
+        // Workers can enqueue adjacent counters out of order.
+        let previous = self.done;
+        self.done = self.done.max(done.min(total));
+        if self.done == previous {
+            return;
+        }
+        self.last_advance = Instant::now();
+        self.waiting_reported = false;
+        self.update_progress();
+        if self.tcp_ping
+            && (previous == 0
+                || self.done == total
+                || previous.saturating_mul(10) / total < self.done.saturating_mul(10) / total)
+        {
+            term.progress_note(format!("TCP · sprawdzono {}/{total} adresów", self.done));
+        }
+    }
+
+    fn report_wait(&mut self, term: &mut Terminal) {
+        if self.tcp_ping
+            && self.done < self.total
+            && !self.waiting_reported
+            && self.last_advance.elapsed().as_secs() >= 15
+        {
+            term.progress_note(format!(
+                "TCP · {}/{} adresów · od 15 s bez nowego wyniku",
+                self.done, self.total
+            ));
+            self.waiting_reported = true;
+        }
+    }
+
+    pub(super) fn activity(&self) -> String {
+        let mut label = self.phase_label().to_owned();
+        if self.total > 0 {
+            label.push_str(&format!("  {}/{}", self.done, self.total));
+            if self.tcp_ping && self.done < self.total {
+                let seconds = self.last_advance.elapsed().as_secs();
+                if seconds >= 5 {
+                    label.push_str(&format!("  ·  bez zmian {seconds} s"));
+                }
+            }
+        }
+        label
     }
 
     /// Pozostały czas fazy 2 w minutach, z rzeczywistego tempa (E3).
@@ -93,6 +163,8 @@ impl Live {
 
     pub fn phase_label(&self) -> &'static str {
         match self.phase {
+            Phase::Discovery if self.tcp_ping => "Wykrywanie TCP",
+            Phase::Discovery if self.discovered => "Ponowna weryfikacja",
             Phase::Discovery => "Wykrywanie hostów",
             Phase::Ports => "Porty i usługi",
             Phase::Services => "Zapytania UDP",
@@ -262,19 +334,22 @@ fn clock() -> String {
 
 impl Terminal {
     pub fn push(&mut self, tone: Tone, text: impl Into<String>) {
-        self.push_line(tone, text.into(), false);
+        self.push_line(tone, text.into(), false, true);
+    }
+    fn progress_note(&mut self, text: String) {
+        self.push_line(Tone::Info, text, false, false);
     }
 
     /// Wiersz widoczny tylko w trybie Verbose (liczony w podsumowaniu jak inne).
     pub fn push_detail(&mut self, tone: Tone, text: impl Into<String>) {
-        self.push_line(tone, text.into(), true);
+        self.push_line(tone, text.into(), true, true);
     }
 
     /// Wiersze widoczne przy bieżącym ustawieniu Verbose.
-    fn push_line(&mut self, tone: Tone, text: String, verbose: bool) {
+    fn push_line(&mut self, tone: Tone, text: String, verbose: bool, count: bool) {
         if let Some(cmd) = &mut self.active {
             cmd.lines += 1;
-            if tone != Tone::Prompt {
+            if count && tone != Tone::Prompt {
                 if tone == Tone::Warn {
                     cmd.errors += 1;
                 } else if !verbose {
@@ -1223,6 +1298,7 @@ impl App {
         let prefixes = card_prefixes(&card);
         let mut found = Vec::new();
         if let Ok(rows) = crate::system::neighbors(card.luid) {
+            let mut seen = BTreeSet::new();
             let at = now();
             for (ip, mac) in rows {
                 if let (IpAddr::V6(_), Some(mac)) = (ip, mac) {
@@ -1232,7 +1308,7 @@ impl App {
                     IpAddr::V4(v4) => prefixes.iter().any(|n| n.contains(&v4)),
                     IpAddr::V6(_) => false,
                 };
-                if !inside || card.owns(&ip.to_string()) {
+                if !inside || card.owns(&ip.to_string()) || !seen.insert(ip) {
                     continue;
                 }
                 recorder.push(&ScanEvent::HostUp {
@@ -1274,6 +1350,11 @@ impl App {
             notes: vec![],
             rate: 0.,
             progress: 0.,
+            tcp_planned: plan.tcp_ping && !plan.assume_up,
+            tcp_ping: false,
+            late_pass: false,
+            last_advance: Instant::now(),
+            waiting_reported: false,
             ot_tcp: probes
                 .into_iter()
                 .filter(|k| plan.identify && !matches!(*k, "bacnet" | "fins" | "knx" | "coap"))
@@ -1325,12 +1406,27 @@ impl App {
                 }
                 ScanEvent::Stage(stage) => {
                     term.stage(stage, &live.ports, &live.ot_tcp);
+                    live.tcp_ping = matches!(stage, Stage::TcpPing(_));
+                    match stage {
+                        Stage::TcpPing(n) => {
+                            live.reset_counter(Phase::Discovery, *n);
+                            term.progress_note(format!(
+                                "TCP · sprawdzanie {n} adresów bez wcześniejszej odpowiedzi"
+                            ));
+                        }
+                        Stage::Tcp(n) | Stage::Late(n) => {
+                            live.late_pass = matches!(stage, Stage::Late(_));
+                            live.reset_counter(Phase::Ports, *n);
+                        }
+                        Stage::Udp { hosts, .. } => live.reset_counter(Phase::Services, *hosts),
+                        _ => {
+                            live.done = 0;
+                            live.total = 0;
+                        }
+                    }
                 }
                 ScanEvent::Progress { phase, done, total } => {
-                    live.phase = *phase;
-                    live.done = *done;
-                    live.total = *total;
-                    live.update_progress();
+                    live.report_count(*phase, *done, *total, term);
                 }
                 ScanEvent::HostUp { ip, mac, via, .. } => {
                     let fresh = !live.found.iter().any(|f| f.ip == *ip);
@@ -1480,7 +1576,9 @@ impl App {
                             "└─ discover: {direct} ICMP/ARP, {retried} przy ponowieniu, {tcp} przez TCP, {silent} bez odpowiedzi, {seconds} s"
                         ),
                     );
+                    live.tcp_ping = false;
                     live.discovered = true;
+                    live.reset_counter(Phase::Ports, 0);
                     live.phase2 = Some(Instant::now());
                 }
                 ScanEvent::EgressCheck(check) => term.push(Tone::Info, format!("egress {check}")),
@@ -1508,6 +1606,9 @@ impl App {
                 ScanEvent::OtChecked { .. } => {}
                 ScanEvent::Finished { status, .. } => finished = Some(*status),
             }
+        }
+        if finished.is_none() {
+            live.report_wait(term);
         }
         let elapsed = live.sample.0.elapsed();
         if elapsed.as_secs_f32() >= 1. {
@@ -1719,7 +1820,24 @@ impl App {
                     .last()
                     .map(|r| format!("Ostatni przegląd  {}", local(r.scan.started)))
                     .unwrap_or_else(|| "Brak przeglądów w projekcie".into());
-                if self.project.db.is_none() {
+                if let Some(live) = &self.live {
+                    let available = (ui.available_width() - 185.).max(60.);
+                    ui.vertical(|ui| {
+                        ui.set_width(available);
+                        let text = format!("{:.1}%  ·  {}", 100. * live.overall(), live.activity());
+                        ui.add(
+                            egui::Label::new(Text::new(&text).size(theme::UI_TEXT).color(p.text))
+                                .truncate(),
+                        )
+                        .on_hover_text(text);
+                        ui.add(
+                            egui::ProgressBar::new(live.overall())
+                                .desired_width(available)
+                                .desired_height(4.)
+                                .fill(p.accent),
+                        );
+                    });
+                } else if self.project.db.is_none() {
                     if ui.add(ghost(&p, "Utwórz projekt…")).clicked() {
                         self.action(|s| s.create(None));
                     }
@@ -2791,6 +2909,11 @@ mod tests {
             notes: vec![],
             rate: 0.,
             progress: 0.,
+            tcp_planned: true,
+            tcp_ping: false,
+            late_pass: false,
+            last_advance: Instant::now(),
+            waiting_reported: false,
             ot_tcp: vec!["modbus"],
             ports: vec![],
             sample: (Instant::now(), 0),
@@ -2816,6 +2939,72 @@ mod tests {
                 "{cmd}"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn tcp_progress_is_visible_without_replies_and_out_of_order_events_do_not_rewind_it()
+    -> Result<()> {
+        let mut app = App::default();
+        let (send, events) = crossbeam_channel::unbounded();
+        let at = 1000;
+        app.live = Some(Live {
+            handle: ScanHandle::recorded_running(events),
+            recorder: Recorder::new(Scan::new(at, ScanStatus::Interrupted)),
+            started: Instant::now(),
+            targets: 1,
+            phase: Phase::Discovery,
+            done: 0,
+            total: 0,
+            found: vec![],
+            notes: vec![],
+            rate: 0.,
+            progress: 0.,
+            tcp_planned: true,
+            tcp_ping: false,
+            late_pass: false,
+            last_advance: Instant::now(),
+            waiting_reported: false,
+            ot_tcp: vec![],
+            ports: vec![],
+            sample: (Instant::now(), 0),
+            discovered: false,
+            phase2: None,
+        });
+
+        let ctx = egui::Context::default();
+        let count = |done, total| -> Result<()> {
+            send.send(ScanEvent::Progress {
+                phase: Phase::Discovery,
+                done,
+                total,
+            })?;
+            Ok(())
+        };
+        count(254, 254)?;
+        send.send(ScanEvent::Stage(Stage::TcpPing(233)))?;
+        app.poll_scan(&ctx);
+        let live = app.live.as_mut().unwrap();
+        assert_eq!(live.overall(), 0.20);
+        assert!(live.activity().contains("0/233"));
+        live.last_advance = Instant::now() - std::time::Duration::from_secs(16);
+        app.poll_scan(&ctx);
+        app.poll_scan(&ctx);
+        assert_eq!(app.term.text().matches("bez nowego wyniku").count(), 1);
+        count(120, 233)?;
+        count(119, 233)?;
+        app.poll_scan(&ctx);
+        let live = app.live.as_ref().unwrap();
+        assert!(live.activity().contains("120/233"));
+        assert!((0.30..0.31).contains(&live.overall()));
+        assert!(live.found.is_empty());
+        count(233, 233)?;
+        app.poll_scan(&ctx);
+        assert!(app.term.text().contains("233/233"));
+        assert_eq!(app.term.active.as_ref().unwrap().results, 0);
+        let live = app.live.as_mut().unwrap();
+        assert_eq!(live.overall(), 0.4);
+        live.handle.stop();
         Ok(())
     }
 
@@ -2856,6 +3045,11 @@ mod tests {
             notes: vec![],
             rate: 0.,
             progress: 0.,
+            tcp_planned: true,
+            tcp_ping: false,
+            late_pass: false,
+            last_advance: Instant::now(),
+            waiting_reported: false,
             ot_tcp: vec![],
             ports: vec![],
             sample: (Instant::now(), 0),

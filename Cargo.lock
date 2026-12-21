@@ -1912,7 +1912,7 @@ dependencies = [
 
 [[package]]
 name = "nexora-scan"
-version = "3.5.0"
+version = "3.5.1"
 dependencies = [
  "ab_glyph_rasterizer",
  "anyhow",

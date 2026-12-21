@@ -1,4 +1,4 @@
-# Nexora Scan 3.5.0 · instrukcja
+# Nexora Scan 3.5.1 · instrukcja
 
 ## 1. Projekt
 
@@ -87,6 +87,8 @@ Hosty znalezione w fazie 1 pojawiają się na stronie skanu od razu, a faza 2 po
 Sekcja **Sieć** pokazuje listę hostów z lokalną wyszukiwarką i kolumnami **IP**, **MAC**, **Nazwa**, **Producent** i **Model**. W menu **Edytuj** możesz skopiować IP lub MAC wybranego hosta i wyczyścić filtry.
 
 Kliknij nagłówek, aby posortować kolumnę. Kolejne kliknięcie odwraca kierunek. Przeciągnij prawą krawędź nagłówka, aby zmienić szerokość. Dwuklik przywraca domyślną szerokość.
+
+Aby usunąć hosta z bieżącego przeglądu, otwórz **Szczegóły**, kliknij ikonę kosza i potwierdź. Jeśli edytujesz opis, najpierw go zapisz. Zachowasz dane źródłowe i pozostałe przeglądy. Kolejny skan może wykryć urządzenie ponownie. Wybierz **Edytuj → Przywróć usunięte hosty z przeglądu**, aby przywrócić wszystkie usunięte wpisy w wybranym przeglądzie.
 
 Kliknij **Szczegóły** w wierszu hosta. Najechanie na wiersz nie wyświetla dymka. Karta otwiera się w prawym panelu. Możesz ją schować i ponownie wyświetlić bez utraty wyboru za pomocą ikony obok minimalizacji lub skrótu **Ctrl+Shift+B**. W zakładce **Dane** znajdziesz nazwę, kategorię, rolę, IP, MAC, lokalizację i dane sprzętu. Zakładka **Więcej** zawiera dodatkowe parametry i notatkę. Przy zmianie hosta zachowuje aktywną zakładkę. Dłuższą zawartość przewiniesz wewnątrz karty. Aby wyczyścić wybór, wybierz ten sam wiersz ponownie, kliknij × lub naciśnij Esc. W polu **Kategoria** wybierz typ urządzenia lub **Bez kategorii**. Program nie przypisuje kategorii na podstawie portów, producenta ani usług. Filtr **Porty i usługi OT** dotyczy samych wyników przeglądu.
 
