@@ -90,12 +90,12 @@ jobs:
       - name: Build the MSIX package with placeholder identity
         run: |
           $exe = Get-ChildItem .work/unpacked -Recurse -Filter nexora-scan.exe | Select-Object -First 1
-          ./scripts/package-msix.ps1 -Executable $exe.FullName -IdentityName 'Test.NexoraScan' -Publisher 'CN=Test' -PublisherDisplayName 'Test' -Version 3.4.0.0 -Output dist/test.msix
+          ./scripts/package-msix.ps1 -Executable $exe.FullName -IdentityName 'Test.NexoraScan' -Publisher 'CN=Test' -PublisherDisplayName 'Test' -Version 3.5.0.0 -Output dist/test.msix
           if (!(Test-Path dist/test.msix)) { throw 'MSIX package was not created' }
 
   release:
     if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    needs: [windows, portable]
+    needs: [windows, portable, standard-user]
     runs-on: ubuntu-latest
     permissions:
       contents: write
