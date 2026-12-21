@@ -7,7 +7,7 @@
   do lokalnych prób i używa certyfikatu z magazynu bieżącego użytkownika.
 .EXAMPLE
   pwsh scripts/package-msix.ps1 -Executable target/release/nexora-scan.exe `
-    -IdentityName 'Wydawca.NexoraScan' -Publisher 'CN=...' -PublisherDisplayName 'Wydawca' -Version 3.5.0.0
+    -IdentityName 'Wydawca.NexoraScan' -Publisher 'CN=...' -PublisherDisplayName 'Wydawca' -Version 3.5.1.0
 #>
 [CmdletBinding()]
 param(

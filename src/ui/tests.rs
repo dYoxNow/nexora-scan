@@ -106,7 +106,23 @@ fn views_render_in_every_theme_and_preserve_project_isolation() -> Result<()> {
     let mut app = App::default();
     app.show_sample()?;
     assert!(app.project.db.is_none());
-    assert_eq!(app.rows.len(), 29);
+    // The replacement at .28 and its predecessor used to appear side by side.
+    assert_eq!(app.rows.len(), 28);
+    let at_28 = app
+        .rows
+        .iter()
+        .filter(|row| row.fields[1] == "192.0.2.28")
+        .collect::<Vec<_>>();
+    assert_eq!(at_28.len(), 1);
+    assert_eq!(at_28[0].fields[5], "Kamera-29");
+    assert!(app.delta.added.contains(&at_28[0].h.id));
+    assert_eq!(app.delta.missing.len(), 1);
+    assert!(
+        app.project.reviews[0]
+            .hosts
+            .iter()
+            .any(|h| app.delta.missing.contains(&h.id))
+    );
     assert_eq!(app.delta.changed.len(), 3);
     let hosts = &app.project.reviews[0].hosts;
     assert!(hosts.iter().all(|h| h.class == HostClass::Unknown));
@@ -1462,4 +1478,62 @@ fn normal_text_contrast() {
             }
         }
     }
+}
+
+#[test]
+fn same_address_replacement_keeps_history_without_showing_an_extra_row() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("adres.nexora");
+    drop(Store::create(&path, "Adres")?);
+    let mut app = App::default();
+    app.open(path)?;
+    for (time, mac) in [(100, "00:11:22:00:00:01"), (200, "00:11:22:00:00:02")] {
+        app.finish_review(host_scan("192.168.1.10", mac, time));
+    }
+    assert_eq!(app.project.reviews.len(), 2);
+    assert_eq!(app.rows.len(), 1);
+    assert_eq!(app.rows[0].h.id, app.project.reviews[1].hosts[0].id);
+    assert_ne!(app.rows[0].h.id, app.project.reviews[0].hosts[0].id);
+    let mut old = hosts::rows(&app.project.reviews[0], &app.delta);
+    old[0].segment = Uuid::new_v4();
+    hosts::append_history(&mut app.rows, old, BTreeSet::new());
+    assert_eq!(app.rows.len(), 2);
+    app.refresh();
+    let visit = app.project.review_visits[app.current];
+    app.set_removed_host(visit, Some(app.rows[0].h.id))?;
+    assert!(
+        app.rows.is_empty(),
+        "removing the replacement must not resurface the old IP"
+    );
+    Ok(())
+}
+
+#[test]
+fn removal_is_scoped_to_one_review_persists_and_can_be_undone() -> Result<()> {
+    let d = tempfile::tempdir()?;
+    let path = d.path().join("host.nexora");
+    drop(Store::create(&path, "Host")?);
+    let mut app = App::default();
+    app.open(path.clone())?;
+    for time in [100, 200] {
+        app.finish_review(host_scan("192.168.1.10", "00:11:22:00:00:01", time));
+    }
+    let id = app.rows[0].h.id;
+    let visit = app.project.review_visits[app.current];
+    assert!(app.set_removed_host(Uuid::new_v4(), Some(id)).is_err());
+    app.set_removed_host(visit, Some(id))?;
+    assert!(app.rows.is_empty());
+    assert_eq!(app.project.reviews[0].hosts.len(), 1);
+    assert!(app.project.reviews[1].scan.observations.is_empty());
+    drop(app);
+    let mut app = App::default();
+    app.open(path)?;
+    assert!(app.rows.is_empty());
+    assert_eq!(app.project.scans[1].hosts.len(), 1);
+    app.set_removed_host(visit, None)?;
+    assert_eq!(app.rows.len(), 1);
+    assert_eq!(app.rows[0].h.id, id);
+    app.project.db.as_mut().unwrap().make_read_only();
+    assert!(app.set_removed_host(visit, Some(id)).is_err());
+    Ok(())
 }

@@ -1,6 +1,12 @@
-# Nexora Scan 3.5.0
+# Nexora Scan 3.5.1
 
 Nexora Scan to przenośna aplikacja dla Windows x64 do inwentaryzacji sieci w obiektach przemysłowych i biurowych. Skanuje wybraną sieć z bezpiecznymi limitami, rozpoznaje urządzenia i usługi po ich odpowiedziach, rysuje mapę podsieci i połączeń między przełącznikami i porównuje kolejne przeglądy ze sobą. Wyniki zapisuje w jednym pliku projektu `.nexora` i eksportuje do PDF, CSV oraz JSON.
+
+## Zmiany w 3.5.1
+
+- Podczas wykrywania TCP pasek pokazuje postęp i liczbę sprawdzonych adresów. Po 15 sekundach bez nowego wyniku w dzienniku pojawia się komunikat.
+- Gdy nowe urządzenie przejmuje adres IP w tym samym segmencie, tabela pokazuje bieżący wpis. Historia zachowuje poprzednie urządzenie.
+- W karcie hosta możesz usunąć go z wybranego przeglądu. Menu **Edytuj** pozwala przywrócić usunięte hosty.
 
 ## Nowe w 3.5
 

@@ -87,6 +87,7 @@ struct Project {
     visits: Vec<crate::visits::Visit>,
     /// Identyfikator wizyty dla każdego wpisu `reviews`.
     review_visits: Vec<Uuid>,
+    removed_hosts: BTreeMap<Uuid, BTreeSet<Uuid>>,
     scan_segments: BTreeMap<Uuid, Uuid>,
     /// Decyzje operatora o ustaleniach (klucz ustalenia → decyzja).
     decisions: BTreeMap<String, crate::findings::Decision>,
@@ -416,8 +417,8 @@ impl App {
             return (
                 Some(l.overall()),
                 format!(
-                    "{}  ·  {:.0}%  ·  {} hostów  ·  {} portów  ·  {} s",
-                    l.phase_label(),
+                    "{}  ·  {:.1}%  ·  {} hostów  ·  {} portów  ·  {} s",
+                    l.activity(),
                     l.overall() * 100.,
                     l.found.len(),
                     open,
@@ -720,7 +721,8 @@ impl App {
                 ));
             }
         }
-        if self.workspace.deletion.is_none()
+        if self.table_state.removal.is_none()
+            && self.workspace.deletion.is_none()
             && self.workspace.rename.is_none()
             && self.password.is_none()
             && self.transfer.is_none()
@@ -837,6 +839,7 @@ impl App {
         self.windows(&ctx);
         self.confirm_rename(&ctx);
         self.confirm_deletion(&ctx);
+        self.confirm_host_removal(&ctx);
         self.search_dialog(&ctx);
         self.password_dialog(&ctx);
         self.transfer_dialog(&ctx);
