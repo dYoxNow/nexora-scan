@@ -32,6 +32,8 @@ pub struct Palette {
     pub dark: bool,
 }
 
+pub const UI_TEXT: f32 = 13.;
+
 pub const DARK: Palette = Palette {
     bg: C::from_gray(24),
     rail: C::from_gray(31),
@@ -39,11 +41,11 @@ pub const DARK: Palette = Palette {
     card: C::from_gray(39),
     raised: C::from_gray(57),
     border: C::from_gray(58),
-    text: C::from_gray(240),
-    muted: C::from_gray(173),
-    accent: C::from_gray(235),
+    text: C::from_rgb(211, 213, 216),
+    muted: C::from_rgb(164, 168, 174),
+    accent: C::from_rgb(220, 223, 226),
     accent_text: C::from_gray(25),
-    accent2: C::from_gray(220),
+    accent2: C::from_rgb(223, 226, 230),
     good: C::from_rgb(72, 214, 140),
     warn: C::from_rgb(255, 186, 76),
     bad: C::from_rgb(255, 112, 132),
@@ -57,11 +59,11 @@ pub const LIGHT: Palette = Palette {
     card: C::from_gray(244),
     raised: C::from_gray(229),
     border: C::from_gray(211),
-    text: C::from_gray(32),
-    muted: C::from_gray(98),
-    accent: C::from_gray(41),
-    accent_text: C::WHITE,
-    accent2: C::from_gray(52),
+    text: C::from_rgb(61, 65, 72),
+    muted: C::from_rgb(95, 100, 108),
+    accent: C::from_rgb(52, 57, 64),
+    accent_text: C::from_gray(245),
+    accent2: C::from_rgb(46, 51, 58),
     good: C::from_rgb(9, 115, 74),
     warn: C::from_rgb(170, 92, 0),
     bad: C::from_rgb(190, 30, 70),
@@ -156,10 +158,10 @@ pub fn configure(ctx: &egui::Context, mode: Mode) {
     for side in [egui::Theme::Light, egui::Theme::Dark] {
         ctx.style_mut_of(side, |s| {
             s.text_styles = [
-                (TextStyle::Small, FontId::proportional(12.)),
-                (TextStyle::Body, FontId::proportional(14.)),
-                (TextStyle::Monospace, FontId::monospace(13.)),
-                (TextStyle::Button, bold(14.)),
+                (TextStyle::Small, FontId::proportional(UI_TEXT)),
+                (TextStyle::Body, FontId::proportional(UI_TEXT)),
+                (TextStyle::Monospace, FontId::monospace(UI_TEXT)),
+                (TextStyle::Button, bold(UI_TEXT)),
                 (TextStyle::Heading, bold(24.)),
             ]
             .into();
@@ -230,6 +232,35 @@ pub fn card(p: &Palette) -> Frame {
         .inner_margin(Margin::same(18))
 }
 
+/// A selectable one-line value that cannot resize its table column.
+pub fn data_cell(ui: &mut Ui, area: egui::Rect, text: &str, font: FontId, color: C) {
+    if !area.is_positive() || !ui.is_rect_visible(area) || text.is_empty() {
+        return;
+    }
+    let mut child = ui.new_child(
+        egui::UiBuilder::new()
+            .max_rect(area)
+            .layout(egui::Layout::left_to_right(egui::Align::Center)),
+    );
+    child.shrink_clip_rect(area);
+    let response = child.add(
+        egui::Label::new(RichText::new(text).font(font).color(color))
+            .extend()
+            .sense(Sense::hover())
+            .selectable(true),
+    );
+    let clipped = response.rect.width() > area.width();
+    response.context_menu(|ui| {
+        if ui.button("Kopiuj wartość").clicked() {
+            ui.ctx().copy_text(text.to_owned());
+            ui.close();
+        }
+    });
+    if clipped {
+        response.on_hover_text(text);
+    }
+}
+
 pub fn heading(p: &Palette, ui: &mut Ui, text: &str) -> Response {
     let text = crate::i18n::tr(text);
     ui.add(egui::Label::new(RichText::new(text).font(bold(16.)).color(p.text)).truncate())
@@ -237,16 +268,20 @@ pub fn heading(p: &Palette, ui: &mut Ui, text: &str) -> Response {
 
 pub fn primary<'a>(p: &Palette, label: &'a str) -> Button<'a> {
     let label = crate::i18n::tr(label);
-    Button::new(RichText::new(label).color(p.accent_text).font(bold(14.)))
-        .fill(p.accent)
-        .stroke(Stroke::NONE)
-        .corner_radius(7)
-        .min_size(vec2(96., BUTTON_H))
+    Button::new(
+        RichText::new(label)
+            .color(p.accent_text)
+            .font(bold(UI_TEXT)),
+    )
+    .fill(p.accent)
+    .stroke(Stroke::NONE)
+    .corner_radius(7)
+    .min_size(vec2(96., BUTTON_H))
 }
 
 pub fn ghost<'a>(p: &Palette, label: &'a str) -> Button<'a> {
     let label = crate::i18n::tr(label);
-    Button::new(RichText::new(label).color(p.text).size(14.))
+    Button::new(RichText::new(label).color(p.text).size(UI_TEXT))
         .fill(C::TRANSPARENT)
         .stroke(Stroke::new(1.2, p.border))
         .corner_radius(7)
@@ -256,14 +291,14 @@ pub fn ghost<'a>(p: &Palette, label: &'a str) -> Button<'a> {
 pub fn caption(p: &Palette, ui: &mut Ui, text: &str) {
     ui.label(
         RichText::new(crate::i18n::tr(text).to_uppercase())
-            .font(bold(11.5))
+            .font(bold(UI_TEXT))
             .color(p.muted),
     );
 }
 
 pub fn pill(ui: &mut Ui, text: &str, fg: C, bg: C) -> Response {
     let text = crate::i18n::tr(text);
-    let font = bold(12.);
+    let font = bold(UI_TEXT);
     let galley = ui.painter().layout_no_wrap(text.into(), font, fg);
     let size = vec2(galley.size().x + 20., 24.);
     let (rect, response) = ui.allocate_exact_size(size, Sense::hover());
@@ -319,6 +354,7 @@ pub fn switch_row(p: &Palette, ui: &mut Ui, on: &mut bool, label: &str) -> Respo
         let r = toggle(p, ui, on);
         let text = ui.add(
             egui::Label::new(RichText::new(crate::i18n::tr(label)).color(p.text))
+                .wrap()
                 .sense(Sense::click()),
         );
         if text.clicked() && ui.is_enabled() {
@@ -370,9 +406,9 @@ pub fn segmented<T: PartialEq + Copy>(
             ui.painter().rect_filled(cell, 6., p.card);
         }
         let font = if on {
-            bold(13.)
+            bold(UI_TEXT)
         } else {
-            FontId::proportional(13.)
+            FontId::proportional(UI_TEXT)
         };
         let color = if on && p.dark && p.bg != C::BLACK {
             p.text
@@ -407,7 +443,7 @@ pub fn stat(p: &Palette, ui: &mut Ui, value: &str, label: &str, color: C, width:
                 ui.add(
                     egui::Label::new(
                         RichText::new(crate::i18n::tr(label))
-                            .size(12.)
+                            .size(UI_TEXT)
                             .color(p.muted),
                     )
                     .truncate(),

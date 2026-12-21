@@ -104,9 +104,28 @@ impl Store {
             protected: None,
         })
     }
-    pub(crate) fn protect(mut self, path: &Path, password: &str) -> Result<Self> {
+    pub(crate) fn protect(self, path: &Path, password: &str) -> Result<Self> {
         let path = std::path::absolute(path)?;
         ensure!(!path.try_exists()?, "Wybierz nową nazwę pliku.");
+        self.publish_import(path, password, None)
+    }
+
+    pub(crate) fn file_digest(path: &Path) -> Result<[u8; 32]> {
+        system::check_local_input(path)?;
+        let mut file = system::open_shared_read(path)?;
+        let mut hash = Sha256::new();
+        std::io::copy(&mut file, &mut hash)?;
+        Ok(hash.finalize().into())
+    }
+
+    /// Wywoływane po sprawdzeniu obu projektów. Oryginał pozostaje w kopii .bak.
+    pub(crate) fn publish_import(
+        mut self,
+        path: PathBuf,
+        password: &str,
+        expected: Option<[u8; 32]>,
+    ) -> Result<Self> {
+        let path = std::path::absolute(path)?;
         let key = Arc::new(Key::new(password)?);
         let mut data = self.db.serialize(rusqlite::MAIN_DB)?;
         let bytes = key.seal(&data)?;
@@ -116,7 +135,33 @@ impl Store {
         }
         drop(data);
         let fingerprint = Sha256::digest(&bytes).into();
-        write(&path, &bytes, None)?;
+        if let Some(digest) = expected {
+            system::check_local_input(&path)?;
+            let mut input = system::open_shared_read(&path)?;
+            ensure!(
+                !input.metadata()?.permissions().readonly(),
+                "Projekt jest tylko do odczytu."
+            );
+            let backup =
+                path.with_extension(format!("nexora.{}.bak", uuid::Uuid::new_v4().simple()));
+            let mut out = fs::File::create_new(&backup)
+                .context("Nie można utworzyć kopii bezpieczeństwa.")?;
+            let result = (|| -> Result<()> {
+                std::io::copy(&mut input, &mut out)?;
+                out.sync_all()?;
+                drop(out);
+                ensure!(
+                    Self::file_digest(&backup)? == digest,
+                    "Projekt zmienił się na dysku. Rozpocznij import ponownie."
+                );
+                Ok(())
+            })();
+            if result.is_err() {
+                let _ = fs::remove_file(&backup);
+            }
+            result?;
+        }
+        write(&path, &bytes, expected)?;
         self.protected = Some(FileState {
             path,
             key,

@@ -56,7 +56,7 @@ pub(super) struct AuditState {
     /// Macierz separacji wizyty: (wizyta, wynik).
     matrix: Option<(Uuid, Matrix)>,
     pub cell: Option<(Uuid, Uuid)>,
-    separation: Option<std::sync::mpsc::Receiver<Vec<Cell>>>,
+    pub(super) separation: Option<std::sync::mpsc::Receiver<Vec<Cell>>>,
     /// Bez migania paska zadań po końcu skanu (E5, ustawienie aplikacji).
     pub notify_off: bool,
     /// Plan działań ułożony wg terminu zamiast kolejności dodania (D2).
@@ -394,14 +394,35 @@ impl App {
             };
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let head = ui.horizontal(|ui| {
-                    ui.label(
-                        Text::new(format!("{} → {}", name(c.from), name(c.to))).font(bold(13.)),
+                let mut toggle = false;
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 108.).max(100.);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 28.),
+                        Flow::left_to_right(Align::Center).with_main_wrap(true),
+                        |ui| {
+                            ui.set_width(width);
+
+                            ui.label(
+                                Text::new(format!("{} → {}", name(c.from), name(c.to)))
+                                    .font(bold(theme::UI_TEXT)),
+                            );
+                            theme::pill(ui, text, p.bg, fg);
+                            theme::caption(&p, ui, &format!("sprawdzono {} hostów", c.tested));
+                        },
                     );
-                    theme::pill(ui, text, p.bg, fg);
-                    theme::caption(&p, ui, &format!("sprawdzono {} hostów", c.tested));
+                    toggle = ui
+                        .add(ghost(
+                            &p,
+                            if open == Some((c.from, c.to)) {
+                                "Zwiń"
+                            } else {
+                                "Szczegóły"
+                            },
+                        ))
+                        .clicked();
                 });
-                if head.response.interact(egui::Sense::click()).clicked() {
+                if toggle {
                     open = if open == Some((c.from, c.to)) {
                         None
                     } else {
@@ -497,6 +518,7 @@ impl App {
         let mut start: Option<DecisionState> = None;
         for f in shown {
             let key = f.key();
+            self.reveal_search_result(ui, &key);
             let decision = self.project.decisions.get(&key);
             let host = names
                 .get(&f.host)
@@ -508,18 +530,38 @@ impl App {
                 .map_or(String::new(), |(proto, n)| format!(" · {n}/{proto}"));
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                let head = ui.horizontal(|ui| {
-                    theme::pill(ui, f.severity.label(), p.bg, color(&p, f.severity));
-                    ui.label(Text::new(&f.title).font(bold(14.)));
-                    if let Some(d) = decision {
-                        let t = match d.state {
-                            DecisionState::Accepted => "ryzyko zaakceptowane",
-                            DecisionState::FalsePositive => "fałszywy alarm",
-                        };
-                        theme::pill(ui, t, p.text, p.raised);
-                    }
+                let mut toggle = false;
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 108.).max(100.);
+                    ui.allocate_ui_with_layout(
+                        vec2(width, 28.),
+                        Flow::left_to_right(Align::Center).with_main_wrap(true),
+                        |ui| {
+                            ui.set_width(width);
+
+                            theme::pill(ui, f.severity.label(), p.bg, color(&p, f.severity));
+                            ui.label(Text::new(&f.title).font(bold(theme::UI_TEXT)));
+                            if let Some(d) = decision {
+                                let t = match d.state {
+                                    DecisionState::Accepted => "ryzyko zaakceptowane",
+                                    DecisionState::FalsePositive => "fałszywy alarm",
+                                };
+                                theme::pill(ui, t, p.text, p.raised);
+                            }
+                        },
+                    );
+                    toggle = ui
+                        .add(ghost(
+                            &p,
+                            if open.as_deref() == Some(&key) {
+                                "Zwiń"
+                            } else {
+                                "Szczegóły"
+                            },
+                        ))
+                        .clicked();
                 });
-                if head.response.interact(egui::Sense::click()).clicked() {
+                if toggle {
                     open = if open.as_deref() == Some(&key) {
                         None
                     } else {
@@ -659,12 +701,15 @@ impl App {
         let mut closed: Vec<(Uuid, Status)> = Vec::new();
         let mut remove = None;
         for k in order {
+            if self.search_reveal.is_some() {
+                self.reveal_search_result(ui, &self.project.actions.items[k].id.to_string());
+            }
             let a = &mut self.project.actions.items[k];
             let overdue = Actions::is_overdue(a, now);
             theme::card(&p).show(ui, |ui| {
                 ui.set_width(ui.available_width());
                 ui.horizontal(|ui| {
-                    ui.label(Text::new(&a.title).font(bold(13.)));
+                    ui.label(Text::new(&a.title).font(bold(theme::UI_TEXT)));
                 });
                 ui.horizontal_wrapped(|ui| {
                     if overdue {

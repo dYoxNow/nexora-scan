@@ -154,8 +154,18 @@ impl App {
                     } else {
                         p.muted
                     };
-                    let (rect, response) = ui
-                        .allocate_exact_size(vec2(ui.available_width(), 56.), egui::Sense::click());
+                    let (_, rect) = ui.allocate_space(vec2(ui.available_width(), 56.));
+                    let action = egui::Rect::from_center_size(
+                        rect.right_center() - vec2(17., 0.),
+                        vec2(30., 30.),
+                    );
+                    let response = ui
+                        .interact(
+                            action,
+                            ui.make_persistent_id(("review-pick", r.scan.id)),
+                            egui::Sense::click(),
+                        )
+                        .on_hover_cursor(egui::CursorIcon::PointingHand);
                     let x = rect.left() + 8.;
                     let painter = ui
                         .painter()
@@ -169,11 +179,17 @@ impl App {
                         Stroke::new(1., p.border),
                     );
                     painter.circle_filled(egui::pos2(x, rect.center().y), 4., color);
-                    painter.text(
-                        rect.left_center() + vec2(24., -10.),
-                        egui::Align2::LEFT_CENTER,
-                        local(r.scan.started),
-                        bold(13.),
+                    let field = |y: f32| {
+                        egui::Rect::from_min_size(
+                            rect.left_top() + vec2(22., y),
+                            vec2((rect.width() - 60.).max(1.), 21.),
+                        )
+                    };
+                    theme::data_cell(
+                        ui,
+                        field(6.),
+                        &local(r.scan.started),
+                        bold(theme::UI_TEXT),
                         p.text,
                     );
                     let source = r.scan.imports.first().map_or(&r.scan.profile, |f| &f.name);
@@ -188,21 +204,36 @@ impl App {
                     } else {
                         format!("{} hostów · {source}", r.hosts.len())
                     };
-                    painter.text(
-                        rect.left_center() + vec2(24., 10.),
-                        egui::Align2::LEFT_CENTER,
-                        line,
-                        FontId::proportional(12.),
+                    theme::data_cell(
+                        ui,
+                        field(28.),
+                        &line,
+                        FontId::proportional(theme::UI_TEXT),
                         p.muted,
+                    );
+                    painter.rect_stroke(
+                        action,
+                        7.,
+                        Stroke::new(
+                            1.,
+                            if response.has_focus() || response.hovered() {
+                                p.accent2
+                            } else {
+                                p.border
+                            },
+                        ),
+                        egui::StrokeKind::Inside,
                     );
                     if i == a || i == b {
                         painter.text(
-                            rect.right_center() - vec2(12., 10.),
-                            egui::Align2::RIGHT_CENTER,
+                            action.center(),
+                            egui::Align2::CENTER_CENTER,
                             if i == b { "B" } else { "A" },
-                            bold(13.),
+                            bold(theme::UI_TEXT),
                             color,
                         );
+                    } else {
+                        chrome::paint_icon(&painter, chrome::Icon::Next, action.center(), p.text);
                     }
                     if response
                         .on_hover_text("Wybierz jako przegląd B · Shift wybiera A")
@@ -395,7 +426,11 @@ impl App {
                             ui.add_space(10.);
                             let rows = change_section("", d, &ids).rows;
                             if rows.is_empty() {
-                                ui.label(Text::new("Bez zmian").color(p.good).font(bold(14.)));
+                                ui.label(
+                                    Text::new("Bez zmian")
+                                        .color(p.good)
+                                        .font(bold(theme::UI_TEXT)),
+                                );
                             }
                             for row in rows {
                                 let color = match row[1].as_str() {
@@ -425,7 +460,9 @@ impl App {
                                         if !detail.is_empty() {
                                             ui.add(
                                                 egui::Label::new(
-                                                    Text::new(detail).size(12.5).color(p.muted),
+                                                    Text::new(detail)
+                                                        .size(theme::UI_TEXT)
+                                                        .color(p.muted),
                                                 )
                                                 .wrap(),
                                             );
@@ -443,7 +480,7 @@ impl App {
         let p = self.p;
         ui.label(
             Text::new("Kliknij, aby wybrać B. Shift + kliknięcie wybiera A.")
-                .size(13.)
+                .size(theme::UI_TEXT)
                 .color(p.muted),
         );
         let height = ui.available_height();
@@ -470,8 +507,12 @@ impl App {
         let top = ui.cursor().top();
         theme::card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
-            ui.label(Text::new(&v.name).font(bold(14.)));
-            ui.label(Text::new(v.purpose.label_pl()).size(12.).color(p.muted));
+            ui.label(Text::new(&v.name).font(bold(theme::UI_TEXT)));
+            ui.label(
+                Text::new(v.purpose.label_pl())
+                    .size(theme::UI_TEXT)
+                    .color(p.muted),
+            );
             for id in &v.scans {
                 let Some(r) = self.project.scans.iter().find(|r| r.scan.id == *id) else {
                     continue;
@@ -492,7 +533,7 @@ impl App {
                         super::scan::status_text(r.scan.status),
                         r.hosts.len()
                     ))
-                    .size(12.)
+                    .size(theme::UI_TEXT)
                     .color(p.text),
                 );
             }

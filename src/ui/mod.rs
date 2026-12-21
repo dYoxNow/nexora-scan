@@ -1,16 +1,21 @@
 mod audit;
+mod backup;
 mod chrome;
 mod devices;
+mod dialog;
 mod hosts;
 mod intro;
+mod library;
 mod map;
 mod password;
+mod pin;
 mod prefs;
 mod profiles;
 mod reviews;
 mod scan;
 mod search;
 mod segments;
+mod settings;
 mod state;
 mod summary;
 mod theme;
@@ -45,6 +50,21 @@ use uuid::Uuid;
 
 struct ScrollArea;
 impl ScrollArea {
+    // Limit movement to the part of the row that is outside the viewport.
+    fn reveal(previous: f32, index: usize, row: f32, height: f32, count: usize) -> f32 {
+        let y = index as f32 * row;
+        previous
+            .max(y + row - height)
+            .min(y)
+            .clamp(0., (count as f32 * row - height).max(0.))
+    }
+    fn keyboard_focus(r: &egui::Response) -> bool {
+        r.gained_focus()
+            && !r.clicked()
+            && !r.is_pointer_button_down_on()
+            && !r.ctx.input(|i| i.pointer.any_pressed())
+    }
+
     fn vertical() -> egui::ScrollArea {
         Self::hidden(egui::ScrollArea::vertical())
     }
@@ -91,6 +111,9 @@ impl Dirty {
 }
 
 struct App {
+    security: pin::Gate,
+    section: settings::Section,
+    backup: backup::Backup,
     mode: Mode,
     p: Palette,
     project: Project,
@@ -98,6 +121,7 @@ struct App {
     operator: String,
     legacy: Option<PathBuf>,
     password: Option<password::Prompt>,
+    transfer: Option<Box<library::Transfer>>,
     pending: Option<Review>,
     workspace: workspace::Workspace,
     current: usize,
@@ -118,11 +142,14 @@ struct App {
     review_panel: bool,
     map_panel: bool,
     search: Option<search::Search>,
+    search_anchor: Option<egui::Rect>,
+    search_reveal: Option<String>,
     settings: bool,
     help: bool,
     adapter_widths: Option<[f32; 4]>,
     cards: Vec<Adapter>,
     cards_loaded: bool,
+    adapters: scan::AdapterWatch,
     card: usize,
     range: String,
     /// Zakres jako dwa adresy „od–do” zamiast prefiksu z maską.
@@ -162,6 +189,9 @@ struct App {
 impl Default for App {
     fn default() -> Self {
         Self {
+            security: Default::default(),
+            section: Default::default(),
+            backup: Default::default(),
             mode: Mode::Dark,
             p: Mode::Dark.palette(),
             project: Project::default(),
@@ -169,6 +199,7 @@ impl Default for App {
             operator: String::new(),
             legacy: None,
             password: None,
+            transfer: None,
             pending: None,
             workspace: Default::default(),
             current: 0,
@@ -189,11 +220,14 @@ impl Default for App {
             review_panel: false,
             map_panel: false,
             search: None,
+            search_anchor: None,
+            search_reveal: None,
             settings: false,
             help: false,
             adapter_widths: None,
             cards: vec![],
             cards_loaded: false,
+            adapters: Default::default(),
             card: 0,
             range: String::new(),
             span: false,
@@ -259,7 +293,10 @@ impl App {
         }
         self.workspace_keys(ctx);
         let ctrl = |k| ctx.input(|i| i.modifiers.command && i.key_pressed(k));
-        for (page, key) in [Key::Num1, Key::Num2, Key::Num3].into_iter().enumerate() {
+        for (page, key) in [Key::Num1, Key::Num2, Key::Num3, Key::Num4]
+            .into_iter()
+            .enumerate()
+        {
             if ctrl(key) {
                 self.jump(page);
             }
@@ -478,7 +515,7 @@ impl App {
                 let (r, _) = ui.allocate_exact_size(vec2(10., 16.), egui::Sense::hover());
                 ui.painter().circle_filled(r.center(), 4., dot);
             }
-            ui.add(egui::Label::new(Text::new(text).size(13.).color(color)).truncate())
+            ui.add(egui::Label::new(Text::new(text).size(theme::UI_TEXT).color(color)).truncate())
         };
         let sep = |ui: &mut Ui| {
             let (r, _) = ui.allocate_exact_size(vec2(1., 16.), egui::Sense::hover());
@@ -567,7 +604,10 @@ impl App {
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                 if !self.message.is_empty() {
                     if ui
-                        .add(Button::new(Text::new("✕").size(13.).color(p.muted)).frame(false))
+                        .add(
+                            Button::new(Text::new("✕").size(theme::UI_TEXT).color(p.muted))
+                                .frame(false),
+                        )
                         .on_hover_text("Ukryj komunikat")
                         .clicked()
                     {
@@ -577,11 +617,11 @@ impl App {
                         || self.message.starts_with("Dodano")
                         || self.message.starts_with("Zmieniono");
                     ui.add(
-                        egui::Label::new(Text::new(&self.message).size(13.).color(if good {
-                            p.accent2
-                        } else {
-                            p.warn
-                        }))
+                        egui::Label::new(
+                            Text::new(&self.message)
+                                .size(theme::UI_TEXT)
+                                .color(if good { p.accent2 } else { p.warn }),
+                        )
                         .truncate(),
                     )
                     .on_hover_text(&self.message);
@@ -597,30 +637,39 @@ impl App {
         let bounds = ui.available_rect_before_wrap();
         let split = self.panel_open();
         let page = self.active_section();
-        let gap = Self::page_margin(bounds.width());
+        let gap = 2. * Self::page_margin(bounds.width());
+        let panel = self.panel_name();
+        let progress = ui
+            .ctx()
+            .animate_bool(ui.make_persistent_id(("drawer", panel)), split);
+        // Zmniejszaj najpierw przestrzeń poza kolumną. Marginesy pozostają wewnątrz.
+        let monitor = ui
+            .input(|i| i.viewport().monitor_size.map(|size| size.x))
+            .unwrap_or(ui.ctx().content_rect().width());
+        let rail = if rail_visible { chrome::RAIL } else { 0. };
+        let solo = ((monitor - rail) * 2. / 3.).clamp(0., bounds.width());
+        let third = bounds.width() / 3.;
+        let divider = bounds.right() - progress * third;
         let mut area = bounds;
-        if split {
-            area.max.x = bounds.center().x;
-        } else {
-            let screen = ui
-                .input(|i| i.viewport().monitor_size.map(|size| size.x))
-                .unwrap_or(ui.ctx().content_rect().width());
-            let rail = if rail_visible { chrome::RAIL } else { 0. };
-            let target = ((screen - rail) * 0.5 - 48.).max(720.);
-            area = area.shrink2(vec2(((area.width() - target) * 0.5 - gap).max(0.), 0.));
-        }
+        area.min.x += (1. - progress) * (bounds.width() - solo) / 2.;
+        area.max.x = area.min.x + egui::lerp(solo..=2. * third, progress);
         area = area.shrink2(vec2(gap, 8.));
         ui.scope_builder(egui::UiBuilder::new().max_rect(area), |ui| {
             self.document(ui)
         });
-        if split && self.panel_open() && self.active_section() == page {
+        if progress > 0. && self.panel_name() == panel && self.active_section() == page {
             let mut side = bounds;
-            side.min.x = bounds.center().x;
+            side.min.x = divider;
+            side.max.x = divider + third;
             ui.painter()
                 .vline(side.left(), side.y_range(), Stroke::new(1., self.p.border));
             let inner = side.shrink2(vec2(gap, 8.));
             ui.scope_builder(egui::UiBuilder::new().max_rect(inner), |ui| {
-                ui.shrink_clip_rect(inner);
+                ui.shrink_clip_rect(inner.intersect(bounds));
+                if !split {
+                    ui.disable();
+                }
+                ui.multiply_opacity(progress.sqrt());
                 workspace::list_scroll_style(ui, self.p);
                 let title = self.panel_name().unwrap_or_default();
                 let icon = match page {
@@ -674,46 +723,79 @@ impl App {
         if self.workspace.deletion.is_none()
             && self.workspace.rename.is_none()
             && self.password.is_none()
+            && self.transfer.is_none()
             && self.search.is_none()
+            && self.profiles.dialog.is_none()
+            && !self.intro.open
+            && !self.segment.editor
+            && !self.segment.consent_dialog
+            && !ctx.memory(|m| m.top_modal_layer().is_some())
         {
-            self.shortcuts(&ctx);
+            if self.settings || self.help {
+                if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                    self.settings = false;
+                    self.help = false;
+                } else if ctx.input(|i| i.key_pressed(Key::F1)) {
+                    self.section = settings::Section::Guide;
+                    self.settings = false;
+                    self.help = true;
+                } else if ctx.input(|i| i.modifiers.command && i.key_pressed(Key::Comma)) {
+                    self.help = false;
+                    self.settings = true;
+                }
+            } else {
+                self.shortcuts(&ctx);
+            }
         }
         if !self.cards_loaded && self.cards.is_empty() && self.range.is_empty() {
             self.action(Self::load_cards);
         }
+        self.poll_cards(&ctx);
         if self.term.changes != self.term.saved {
             self.term.saved = self.term.changes;
             self.touch(|d| d.terminal = true);
         }
         self.autosave_tick(&ctx);
         self.save_prefs();
+        if self.settings || self.help {
+            self.settings_page(root);
+            self.intro_window(&ctx);
+            self.password_dialog(&ctx);
+            chrome::resize(&ctx);
+            return;
+        }
         let p = self.p;
         let rail_visible = self.rail_visible(&ctx);
-        if rail_visible {
-            Panel::left("rail")
-                .exact_size(chrome::RAIL)
-                .resizable(false)
-                .show_separator_line(false)
-                .frame(Frame::new().fill(p.rail))
-                .show(root, |ui| {
-                    self.rail_content(ui);
-                });
-        }
+        self.search_anchor = None;
+        let mut expanded = rail_visible;
+        Panel::left("rail")
+            .exact_size(chrome::RAIL)
+            .resizable(false)
+            .show_separator_line(false)
+            .frame(Frame::new().fill(p.rail))
+            .show_collapsible(root, &mut expanded, |ui| {
+                if !rail_visible {
+                    ui.disable();
+                }
+                self.rail_content(ui);
+            });
         Panel::top("menu")
             .exact_size(40.)
             .show_separator_line(false)
             .frame(Frame::new().fill(p.bg))
             .show(root, |ui| self.window_bar(ui));
         let inset = Self::page_margin(root.available_width()) as i8;
-        Panel::top("header")
-            .exact_size(56.)
-            .show_separator_line(false)
-            .frame(
-                Frame::new()
-                    .fill(p.bg)
-                    .inner_margin(Margin::symmetric(inset, 0)),
-            )
-            .show(root, |ui| self.header(ui));
+        if self.active_section() != workspace::PROJECTS {
+            Panel::top("header")
+                .exact_size(56.)
+                .show_separator_line(false)
+                .frame(
+                    Frame::new()
+                        .fill(p.bg)
+                        .inner_margin(Margin::symmetric(inset, 0)),
+                )
+                .show(root, |ui| self.header(ui));
+        }
         Panel::bottom("status")
             .exact_size(30.)
             .show_separator_line(false)
@@ -724,7 +806,7 @@ impl App {
             )
             .show(root, |ui| self.status(ui));
         CentralPanel::default()
-            .frame(Frame::new().fill(p.bg).inner_margin(Margin::symmetric(0, 10)))
+            .frame(Frame::new().fill(p.bg).inner_margin(Margin { bottom: 10, ..Margin::ZERO }))
             .show(root, |ui| {
 
                 if self.pending.is_some() {
@@ -757,6 +839,7 @@ impl App {
         self.confirm_deletion(&ctx);
         self.search_dialog(&ctx);
         self.password_dialog(&ctx);
+        self.transfer_dialog(&ctx);
         chrome::resize(&ctx);
         if !ctx.text_edit_focused()
             && let Some(r) = ctx
@@ -780,151 +863,10 @@ impl App {
     }
 
     fn windows(&mut self, ctx: &egui::Context) {
-        let p = self.p;
-        let mut settings = self.settings;
-        let mut mode = None;
-        egui::Window::new(Text::new(crate::i18n::tr("Ustawienia")).font(bold(17.)))
-            .open(&mut settings)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(420.)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
-            .show(ctx, |ui| {
-                self.root_picker(ui);
-                caption(&p, ui, "Język interfejsu");
-                let mut lang = crate::i18n::current();
-                if theme::segmented(
-                    &p,
-                    ui,
-                    &mut lang,
-                    &[
-                        (crate::i18n::Lang::Pl, "Polski"),
-                        (crate::i18n::Lang::En, "English"),
-                    ],
-                    220.,
-                ) {
-                    crate::i18n::set(lang);
-                }
-                ui.add_space(6.);
-                caption(&p, ui, "Wygląd");
-                let mut m = self.mode;
-                if theme::segmented(
-                    &p,
-                    ui,
-                    &mut m,
-                    &[
-                        (Mode::Dark, Mode::Dark.label()),
-                        (Mode::Light, Mode::Light.label()),
-                        (Mode::Contrast, Mode::Contrast.label()),
-                    ],
-                    380.,
-                ) {
-                    mode = Some(m);
-                }
-                ui.add_space(10.);
-                caption(&p, ui, "Powiadomienia");
-                let mut notify = !self.audit.notify_off;
-                theme::switch_row(&p, ui, &mut notify, "Powiadom o końcu skanu").on_hover_text(
-                    "Gdy okno jest w tle, przycisk na pasku zadań miga po zakończeniu skanu.",
-                );
-                self.audit.notify_off = !notify;
-                ui.add_space(10.);
-                caption(&p, ui, "Wykonawca raportów");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.operator)
-                        .min_size(egui::vec2(0., theme::FIELD_H))
-                        .margin(egui::Margin::ZERO)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .desired_width(380.)
-                        .hint_text("Imię i nazwisko lub firma"),
-                );
-                ui.add_space(10.);
-                caption(&p, ui, "Logo firmy w raporcie");
-                ui.horizontal(|ui| {
-                    // Tylko sprawdzenie pliku: dekodowanie co klatkę byłoby zbyt kosztowne.
-                    let logo = state::logo_path();
-                    let text = match &logo {
-                        Some(path) => format!(
-                            "Ustawione · {}",
-                            path.file_name().unwrap_or_default().to_string_lossy()
-                        ),
-                        None => "Brak · PNG albo JPEG na stronie tytułowej".into(),
-                    };
-                    ui.label(Text::new(text).color(p.muted));
-                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                        if logo.is_some() && ui.add(ghost(&p, "Usuń")).clicked() {
-                            self.action(Self::remove_logo);
-                        }
-                        if ui.add(ghost(&p, "Wybierz plik…")).clicked() {
-                            self.action(Self::pick_logo);
-                        }
-                    });
-                });
-                ui.add_space(10.);
-                ui.separator();
-                ui.label(Text::new("Nexora Scan  ·  Windows x64").color(p.muted));
-                if ui.add(ghost(&p, "Zapisz licencje składników")).clicked() {
-                    self.action(Self::save_licenses);
-                }
-            });
-        self.settings = settings;
         self.segments_window(ctx);
         self.consent_window(ctx);
         self.intro_window(ctx);
         self.profile_dialog(ctx);
-        if let Some(m) = mode {
-            self.set_mode(ctx, m);
-        }
-        egui::Window::new(Text::new(crate::i18n::tr("Pomoc")).font(bold(17.)))
-            .open(&mut self.help)
-            .collapsible(false)
-            .resizable(false)
-            .default_width(460.)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
-            .show(ctx, |ui| {
-                for (n, text) in [
-                    "Utwórz lub otwórz projekt, a następnie wybierz kartę sieciową.",
-                    "Sprawdź zakres i profil. Profil OT ogranicza ruch do 20 pakietów/s.",
-                    "Postęp widać na dole. Esc zatrzymuje skan.",
-                    "Widok Sieć łączy listę hostów z podsieciami i połączeniami L2. Przeglądy pokazują zmiany.",
-                    "Zapisz projekt (Ctrl+S). Od tej chwili możesz włączyć autozapis.",
-                ]
-                .into_iter()
-                .enumerate()
-                {
-                    ui.horizontal_wrapped(|ui| {
-                        theme::pill(ui, &(n + 1).to_string(), p.accent_text, p.accent);
-                        ui.label(text);
-                    });
-                }
-                ui.separator();
-                for (k, v) in [
-                    ("F5", "Rozpocznij na stronie Skan"),
-                    ("Esc", "Zatrzymaj"),
-                    ("Ctrl+1–3", "Zmień stronę"),
-                    ("Alt+← / →", "Wstecz / Dalej"),
-                    ("Ctrl+B", "Pokaż lub ukryj projekty"),
-                    ("F10", "Przejdź do menu aplikacji"),
-                    ("Ctrl+Shift+B","Pokaż lub ukryj prawy panel"),
-                    ("F6", "Drzewo projektów · ↑ i ↓ wybierają hosta"),
-                    ("Ctrl+M", "Wybierz element, potem folder i ponów skrót"),
-                    ("Shift + ← →", "Zmień szerokość kolumny lub położenie węzła"),
-                    ("Tab", "Następne pole · Shift+Tab wraca"),
-                    ("Enter", "Wybierz · spacja również działa"),
-                    ("Ctrl+,", "Ustawienia"),
-                    ("Ctrl+F", "Szukaj w aplikacji"),
-                    ("Ctrl+S", "Zapisz projekt"),
-                    ("Ctrl+E", "Eksport CSV"),
-                ] {
-                    ui.horizontal(|ui| {
-                        ui.add_sized(
-                            [90., 22.],
-                            egui::Label::new(Text::new(k).monospace().color(p.accent)),
-                        );
-                        ui.label(v);
-                    });
-                }
-            });
     }
 }
 
@@ -946,8 +888,7 @@ fn keyboard_motion(r: &egui::Response) -> egui::Vec2 {
 
 impl eframe::App for App {
     fn ui(&mut self, root: &mut Ui, _: &mut eframe::Frame) {
-        self.shell(root);
-        theme::pointer_on_clickable(root.ctx());
+        self.desktop(root);
     }
 }
 
@@ -981,16 +922,11 @@ pub fn run(opening: Option<PathBuf>) -> Result<()> {
         "Nexora Scan",
         options,
         Box::new(move |cc| {
-            let mut app = App::default();
-            app.load_profiles();
-            app.load_prefs();
-            app.workspace.init();
-            // Zapisany zakres nie jest pusty, więc karty trzeba wczytać od razu.
-            app.action(App::load_cards);
+            let app = App {
+                security: pin::Gate::start(opening),
+                ..Default::default()
+            };
             theme::configure(&cc.egui_ctx, app.mode);
-            if let Some(path) = opening {
-                app.action(|s| s.switch_project(path));
-            }
             Ok(Box::new(app))
         }),
     )

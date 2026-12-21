@@ -3,8 +3,9 @@ use std::path::Path;
 
 pub(super) const PROJECT_LIMIT: usize = 10;
 const PROJECT_ROW: f32 = 28.;
-const MAX_LIST_HEIGHT: f32 = (PROJECT_ROW + 2.) * PROJECT_LIMIT as f32 - 2.;
-const SECTIONS: [&str; 3] = ["Skan", "Sieć", "Przeglądy"];
+mod projects;
+pub(super) const PROJECTS: usize = 3;
+const SECTIONS: [&str; 4] = ["Skan", "Sieć", "Przeglądy", "Projekty"];
 
 type Location = (usize, Option<Uuid>);
 type Visit = (PathBuf, Location);
@@ -19,6 +20,7 @@ pub(super) struct Rename {
 
 #[derive(Default)]
 pub(super) struct Workspace {
+    browser: projects::Browser,
     pub(super) rename: Option<Rename>,
     pub(super) keys: BTreeMap<PathBuf, std::sync::Arc<crate::system::project_crypto::Key>>,
     protection: BTreeMap<PathBuf, bool>,
@@ -96,6 +98,7 @@ impl Workspace {
         self.folder = self.root.clone();
         self.expanded = self.root.iter().cloned().collect();
         self.cache.clear();
+        self.browser.dirty = true;
         self.protection.clear();
         self.draft = None;
     }
@@ -104,6 +107,7 @@ impl Workspace {
     }
     pub fn project(&mut self, path: &Path, results: bool) {
         self.cache.clear();
+        self.browser.dirty = true;
         self.protection.clear();
         if let Some(root) = &self.root
             && path.starts_with(root)
@@ -146,6 +150,9 @@ impl Workspace {
             self.reveal = Some(path);
         }
     }
+    pub(super) fn reveal_project(&mut self, path: PathBuf) {
+        self.reveal = Some(path);
+    }
     fn create_folder(&mut self, name: &str) -> Result<()> {
         state::check_name(name)?;
         let parent = self.destination().context("Wybierz folder zapisów.")?;
@@ -158,6 +165,7 @@ impl Workspace {
         state::check_length(&path)?;
         std::fs::create_dir(&path)?;
         self.cache.remove(&parent);
+        self.browser.dirty = true;
         self.expanded.extend([parent, path.clone()]);
         self.folder = Some(path);
         self.draft = None;
@@ -172,45 +180,38 @@ impl App {
         };
         let mut cancel = false;
         let mut submit = false;
-        let modal = egui::Modal::new(egui::Id::unique("rename-item")).show(ctx, |ui| {
-            ui.set_width(380.);
-            ui.label(
-                Text::new(if q.dir {
-                    "Zmień nazwę folderu"
-                } else {
-                    "Zmień nazwę projektu"
-                })
-                .font(bold(19.)),
-            );
-            ui.add_space(6.);
-            let input = ui.add(
-                egui::TextEdit::singleline(&mut q.name)
-                    .desired_width(f32::INFINITY)
-                    .min_size(vec2(0., 32.)),
-            );
-            if q.focus {
-                input.request_focus();
-                q.focus = false;
-            } else if input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter)) {
-                submit = true;
-            }
-            if input.changed() {
-                q.error.clear();
-            }
-            if !q.error.is_empty() {
-                ui.colored_label(self.p.bad, &q.error);
-            }
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                cancel = ui.add(ghost(&self.p, "Anuluj")).clicked();
-                ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
-                    submit |= ui
-                        .add(Button::new("Zapisz").min_size(vec2(96., 34.)))
-                        .clicked();
-                });
-            });
-        });
-        if cancel || modal.should_close() {
+        let title = if q.dir {
+            "Zmień nazwę folderu"
+        } else {
+            "Zmień nazwę projektu"
+        };
+        let close = dialog::show(
+            ctx,
+            self.p,
+            egui::Id::unique("rename-item"),
+            chrome::Icon::Compose,
+            title,
+            420.,
+            |ui| {
+                dialog::label(ui, self.p, "Nowa nazwa");
+                let input = ui.add(dialog::input(&mut q.name, "Wpisz nazwę"));
+                if std::mem::take(&mut q.focus) {
+                    dialog::focus_name(ui, &input, &q.name);
+                }
+                let enter = input.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                if input.changed() {
+                    q.error.clear();
+                }
+                let valid = state::check_name(&q.name);
+                if let Err(e) = &valid {
+                    dialog::note(ui, self.p, &e.to_string());
+                }
+                dialog::error(ui, self.p, &q.error);
+                (cancel, submit) = dialog::footer(ui, self.p, "Zapisz", valid.is_ok(), false);
+                submit |= enter && valid.is_ok();
+            },
+        );
+        if cancel || close {
             return;
         }
         if submit {
@@ -242,22 +243,29 @@ impl App {
         );
         let mut yes = false;
         let mut cancel = false;
-        let modal=egui::Modal::new(egui::Id::unique("delete-confirmation")).show(ctx,|ui|{
-            ui.set_width(410.);
-            ui.label(Text::new(title).font(bold(19.)));
-            ui.add(egui::Label::new(Text::new(path.display().to_string()).size(12.).color(p.muted)).wrap());
-            ui.add_space(5.);
-            if dir {ui.label("Folder zostanie usunięty wraz ze wszystkimi plikami, projektami i podfolderami.");}
-            ui.label(Text::new("Ta operacja jest nieodwracalna.").font(bold(14.)).color(p.bad));
-            ui.add_space(10.);
-            ui.horizontal(|ui|{
-                cancel=ui.add(ghost(&p,"Anuluj")).clicked();
-                ui.with_layout(Flow::right_to_left(Align::Center),|ui|{
-                    yes=ui.add(Button::new(Text::new("Usuń").font(bold(14.)).color(C::WHITE)).fill(C::from_rgb(182,44,52)).min_size(vec2(96.,34.))).clicked();
-                });
-            });
-        });
-        if cancel || modal.should_close() {
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("delete-confirmation"),
+            chrome::Icon::Trash,
+            &title,
+            440.,
+            |ui| {
+                dialog::note(ui, p, &path.display().to_string());
+                if dir {
+                    ui.label("Folder zostanie usunięty wraz ze wszystkimi plikami, projektami i podfolderami.");
+                }
+                dialog::error(ui, p, "Tej operacji nie można cofnąć.");
+                (cancel, yes) = dialog::footer(
+                    ui,
+                    p,
+                    if dir { "Usuń folder" } else { "Usuń projekt" },
+                    true,
+                    true,
+                );
+            },
+        );
+        if cancel || close {
             self.workspace.deletion = None;
         } else if yes {
             self.workspace.deletion = None;
@@ -312,6 +320,7 @@ impl App {
             Ok(())
         })();
         self.workspace.cache.clear();
+        self.workspace.browser.dirty = true;
         self.workspace.protection.clear();
         if active {
             if result.is_err() && self.project.path.exists() {
@@ -323,7 +332,11 @@ impl App {
                     self.project.db = Some(db);
                 }
             } else {
+                let stay = self.active_section() == PROJECTS;
                 self.replace(Project::default());
+                if stay {
+                    self.navigate((PROJECTS, None), false);
+                }
             }
         }
         result?;
@@ -345,12 +358,16 @@ impl App {
         }
         w.moving = None;
         self.message = format!("Usunięto {}", path.display());
+        self.move_passwords(path, None);
         Ok(())
     }
 
     fn rename_item(&mut self, from: &Path, dir: bool, name: &str) -> Result<()> {
         state::check_name(name)?;
         ensure!(from.is_dir() == dir, "Element zmienił się na dysku.");
+        if !dir {
+            self.ensure_unique_project(name, Some(from))?;
+        }
         let file = if dir {
             name.to_owned()
         } else {
@@ -492,6 +509,7 @@ impl App {
                 .collect();
             w.expanded.insert(destination.to_owned());
             w.cache.clear();
+            w.browser.dirty = true;
             w.protection.clear();
             w.keys = std::mem::take(&mut w.keys)
                 .into_iter()
@@ -502,6 +520,7 @@ impl App {
                 .collect();
             w.moving = None;
             self.message = format!("Przeniesiono do {}", destination.display());
+            self.move_passwords(from, Some(&to));
         }
         if active && let Some(db) = self.project.db.as_mut() {
             db.relocate(&self.project.path);
@@ -517,6 +536,29 @@ impl App {
         result
     }
 
+    pub(super) fn project_access(&mut self, path: &Path) -> Option<bool> {
+        let open = self.workspace.unlocked_icon(path)?;
+        let remembered = self
+            .workspace
+            .root
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root))
+            && !self.security.rejected.contains(path)
+            && self
+                .security
+                .vault
+                .as_ref()
+                .is_some_and(|v| v.contains(path));
+        Some(
+            open || remembered
+                || (self.project.path == path
+                    && self.project.db.as_ref().is_some_and(Store::encrypted)),
+        )
+    }
+    pub(super) fn start_folder(&mut self) {
+        self.workspace.draft = Some(String::new());
+        self.workspace.focus_draft = true;
+    }
     pub(super) fn navigate(&mut self, target: Location, record: bool) {
         let w = &mut self.workspace;
         if record && w.current != target {
@@ -524,6 +566,9 @@ impl App {
             w.forward.clear();
         }
         self.filters.panel = false;
+        if target.0 == PROJECTS {
+            w.browser.dirty = true;
+        }
         w.current = target;
 
         if let Some(id) = target.1 {
@@ -568,6 +613,10 @@ impl App {
             self.workspace.traveling = true;
             let result = self.switch_project(path);
             self.workspace.traveling = false;
+            if let Some(dialog) = self.transfer.as_mut() {
+                dialog.history = Some(back);
+                return;
+            }
             if let Some(dialog) = self.password.as_mut() {
                 dialog.history = Some(back);
                 return;
@@ -605,6 +654,7 @@ impl App {
             self.settings = true;
         }
         if key(M::NONE, Key::F1) {
+            self.section = settings::Section::Guide;
             self.help = true;
         }
         if key(M::NONE, Key::F6) {
@@ -685,8 +735,7 @@ impl App {
             }
             if item(ui, "Nowy folder…", "", true) {
                 self.show_rail(ui.ctx());
-                self.workspace.draft = Some(String::new());
-                self.workspace.focus_draft = true;
+                self.start_folder();
             }
             if item(ui, "Otwórz…", "Ctrl+O", idle) {
                 self.action(Self::open_dialog);
@@ -703,31 +752,26 @@ impl App {
             ) {
                 self.action(Self::copy_project);
             }
-            let open = !self.busy() && self.project.db.is_some();
-            if item(ui, "Zapisz projekt jako szablon…", "", open) {
-                self.profiles.dialog = Some(super::profiles::Dialog::SaveTemplate(
-                    self.project.site.clone(),
-                ));
-            }
-            if item(ui, "Importuj szablon…", "", !self.busy()) {
-                self.action(Self::import_template);
-            }
-            if item(
-                ui,
-                "Eksportuj szablon projektu…",
-                "",
-                self.project.template.is_some(),
-            ) {
-                self.action(Self::export_template);
-            }
-            let pin = if self.workspace.pinned.contains(&self.project.path) {
-                "Odepnij projekt"
-            } else {
-                "Przypnij projekt"
-            };
-            if item(ui, pin, "", !self.project.path.as_os_str().is_empty()) {
-                self.workspace.toggle_pin(&self.project.path);
-            }
+            ui.menu_button("Szablony", |ui| {
+                setup(ui);
+                let open = !self.busy() && self.project.db.is_some();
+                if item(ui, "Zapisz projekt jako szablon…", "", open) {
+                    self.profiles.dialog = Some(super::profiles::Dialog::SaveTemplate(
+                        self.project.site.clone(),
+                    ));
+                }
+                if item(ui, "Importuj szablon…", "", !self.busy()) {
+                    self.action(Self::import_template);
+                }
+                if item(
+                    ui,
+                    "Eksportuj szablon projektu…",
+                    "",
+                    self.project.template.is_some(),
+                ) {
+                    self.action(Self::export_template);
+                }
+            });
             ui.separator();
             if item(
                 ui,
@@ -736,10 +780,6 @@ impl App {
                 data && self.can_export(),
             ) {
                 self.action(Self::csv);
-            }
-            if item(ui, "Raporty", "", data) {
-                self.jump(2);
-                self.workspace.reports = true;
             }
             ui.separator();
             if item(ui, "Zamknij aplikację", "Alt+F4", true) {
@@ -762,24 +802,16 @@ impl App {
             if item(ui, "Wyczyść filtry", "", data) {
                 self.filters.clear();
             }
-            let row = self
-                .rows
-                .iter()
-                .find(|r| Some(r.h.id) == self.table_state.selected);
-            for (name, index) in [("Kopiuj adres IP", 1), ("Kopiuj adres MAC", 2)] {
-                let value = row.map(|r| r.fields[index].as_str()).unwrap_or_default();
-                if item(ui, name, "", !value.is_empty()) {
-                    ui.ctx().copy_text(value.to_owned());
+            ui.menu_button("Dziennik", |ui| {
+                setup(ui);
+                ui.checkbox(&mut self.term.verbose, crate::i18n::tr("Pełny dziennik"));
+                if item(ui, "Kopiuj dziennik", "", true) {
+                    ui.ctx().copy_text(self.term.text());
                 }
-            }
-            ui.separator();
-            ui.checkbox(&mut self.term.verbose, crate::i18n::tr("Pełny dziennik"));
-            if item(ui, "Kopiuj dziennik", "", true) {
-                ui.ctx().copy_text(self.term.text());
-            }
-            if item(ui, "Wyczyść dziennik", "", true) {
-                self.term.clear();
-            }
+                if item(ui, "Wyczyść dziennik", "", true) {
+                    self.term.clear();
+                }
+            });
             ui.separator();
             if item(ui, "Ustawienia…", "Ctrl+,", true) {
                 self.settings = true;
@@ -792,43 +824,6 @@ impl App {
                     self.jump(n);
                 }
             }
-            if item(ui, "Lista hostów", "", data) {
-                self.jump(1);
-                self.view = View::L3;
-            }
-            if item(ui, "Mapa sieci", "", data) {
-                self.jump(1);
-                self.view = View::L2;
-            }
-            if item(ui, "Strefy", "", data) {
-                self.jump(1);
-                self.view = View::Zones;
-            }
-            ui.menu_button(crate::i18n::tr("Kolumny listy hostów"), |ui| {
-                for slot in 0..self.table_state.columns.len() {
-                    ui.menu_button(
-                        format!("Kolumna {}: {}", slot + 1, self.table_state.column(slot).0),
-                        |ui| {
-                            for (c, (name, _, _)) in super::hosts::CATALOG.iter().enumerate() {
-                                if ui
-                                    .selectable_label(self.table_state.columns[slot] == c, *name)
-                                    .clicked()
-                                {
-                                    self.table_state.set_column(slot, c);
-                                    self.table_state.sort(&mut self.rows);
-                                    ui.close();
-                                }
-                            }
-                        },
-                    );
-                }
-                ui.separator();
-                if ui.button("Przywróć domyślne").clicked() {
-                    self.table_state.reset_columns();
-                    self.table_state.sort(&mut self.rows);
-                    ui.close();
-                }
-            });
             ui.separator();
             if item(
                 ui,
@@ -854,50 +849,29 @@ impl App {
                     self.toggle_panel();
                 }
             }
-            if item(ui, "Drzewo projektów", "F6", true) {
-                self.show_rail(ui.ctx());
-                self.workspace.focus = true;
-            }
-            if item(ui, "Odśwież foldery", "", true) {
-                self.refresh_folders(ui.ctx());
-            }
-            if item(ui, "Ustawienia wyglądu…", "", true) {
-                self.settings = true;
-            }
-            ui.separator();
-            if item(ui, "Wstecz", "Alt+←", !self.workspace.back.is_empty()) {
-                self.travel(true);
-            }
-            if item(ui, "Dalej", "Alt+→", !self.workspace.forward.is_empty()) {
-                self.travel(false);
-            }
         });
         ui.menu_button(crate::i18n::tr("Pomoc"), |ui| {
             setup(ui);
-            if item(ui, "Skróty i instrukcja", "F1", true) {
-                self.help = true;
-            }
-            if item(ui, "O programie…", "", true) {
-                self.intro.show();
-            }
-            if item(ui, "Zapisz licencje składników…", "", true) {
-                self.action(Self::save_licenses);
+            for (name, key, section) in [
+                ("Pomoc", "F1", settings::Section::Guide),
+                ("Skróty klawiszowe", "", settings::Section::Shortcuts),
+                ("O programie", "", settings::Section::About),
+            ] {
+                if item(ui, name, key, true) {
+                    self.section = section;
+                    self.help = true;
+                }
             }
         });
     }
     pub(super) fn library(&mut self, ui: &mut Ui) {
         list_scroll_style(ui, self.p);
-        let available = ui.available_height();
-        let recent_height = (self.workspace.recent.len().min(PROJECT_LIMIT) as f32 * 30.)
-            .clamp(30., (available * 0.23).clamp(60., MAX_LIST_HEIGHT));
-        let pinned_height = (available * 0.61
-            - 86.
-            - if self.workspace.folded[1] {
-                0.
-            } else {
-                recent_height
-            })
-        .clamp(58., MAX_LIST_HEIGHT);
+        let compact = ui.available_height() < 410.;
+        let row = if compact { 23. } else { PROJECT_ROW };
+        ui.spacing_mut().interact_size.y = row.min(26.);
+        ui.spacing_mut().item_spacing.y = 2.;
+        let pinned_height = 4. * row + 6.;
+        let recent_height = 3. * row + 4.;
         for (i, title) in ["Przypięte", "Ostatnie"].into_iter().enumerate() {
             let arrow = if self.workspace.folded[i] {
                 "▸"
@@ -910,7 +884,7 @@ impl App {
                     ui.add(
                         Button::new(
                             Text::new(format!("{title}   {arrow}"))
-                                .font(bold(12.))
+                                .font(bold(theme::UI_TEXT))
                                 .color(self.p.muted),
                         )
                         .frame(false),
@@ -925,7 +899,7 @@ impl App {
                 let items = if i == 0 {
                     self.workspace.pinned.clone()
                 } else {
-                    self.workspace.recent.clone()
+                    self.workspace.recent.iter().take(3).cloned().collect()
                 };
                 if items.is_empty() {
                     ui.horizontal(|ui| {
@@ -936,13 +910,15 @@ impl App {
                             } else {
                                 "Brak ostatnich projektów"
                             })
-                            .size(12.)
+                            .size(theme::UI_TEXT)
                             .color(self.p.muted),
                         );
                     });
                 }
                 egui::ScrollArea::vertical()
                     .id_salt(("library", i))
+                    .animated(false)
+                    .min_scrolled_height(0.)
                     .max_height(if i == 0 { pinned_height } else { recent_height })
                     .auto_shrink([false, true])
                     .show(ui, |ui| {
@@ -954,24 +930,20 @@ impl App {
                                 let name = path.file_stem().unwrap_or_default().to_string_lossy();
                                 let width = ui.available_width() - 40.;
                                 let active = path == &self.project.path;
-                                let (rect, r) = ui.allocate_exact_size(
-                                    vec2(width, PROJECT_ROW),
-                                    egui::Sense::click(),
-                                );
-                                let center =
-                                    branch(ui, rect, &[], self.p, r.hovered()) + vec2(2., 0.);
+                                let (rect, r) =
+                                    ui.allocate_exact_size(vec2(width, row), egui::Sense::click());
+                                let start = branch(ui, rect, &[], self.p, r.hovered());
                                 let painter =
                                     ui.painter().with_clip_rect(rect.intersect(ui.clip_rect()));
                                 project_label(
                                     &painter,
-                                    center,
+                                    start,
                                     &name,
                                     self.p,
                                     active,
-                                    false,
-                                    self.workspace.unlocked_icon(path),
+                                    self.project_access(path) == Some(false),
                                 );
-                                if r.gained_focus() {
+                                if ScrollArea::keyboard_focus(&r) {
                                     r.scroll_to_me(None);
                                 }
                                 if r.on_hover_text(path.display().to_string()).clicked()
@@ -989,7 +961,7 @@ impl App {
                                     self.p,
                                     chrome::Icon::Pin(pinned),
                                     if pinned { "Odepnij" } else { "Przypnij" },
-                                    vec2(26., 26.),
+                                    vec2(26., row.min(26.)),
                                     true,
                                 )
                                 .clicked()
@@ -1000,7 +972,7 @@ impl App {
                         }
                     });
             }
-            ui.add_space(10.);
+            ui.add_space(if compact { 2. } else { 10. });
         }
     }
     pub(super) fn root_picker(&mut self, ui: &mut Ui) {
@@ -1008,17 +980,21 @@ impl App {
         if let Some(root) = &self.workspace.root {
             ui.label(root.display().to_string());
         }
-        if ui.button("Wybierz folder…").clicked()
-            && let Some(root) = rfd::FileDialog::new().pick_folder()
-        {
+        if ui.button("Wybierz folder…").clicked() {
+            self.choose_root();
+        }
+        ui.add_space(10.);
+    }
+    pub(super) fn choose_root(&mut self) {
+        if let Some(root) = rfd::FileDialog::new().pick_folder() {
             self.workspace.root = Some(root);
             self.workspace.init();
             self.workspace
                 .project(&self.project.path, !self.rows.is_empty());
         }
-        ui.add_space(10.);
     }
     fn refresh_folders(&mut self, ctx: &egui::Context) {
+        self.workspace.browser.dirty = true;
         let result = self.workspace.reload_tree();
         self.workspace.feedback = Some((result.is_ok(), ctx.input(|i| i.time)));
         if let Err(e) = result {
@@ -1032,34 +1008,24 @@ impl App {
     pub(super) fn explorer(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.add_space(13.);
-            ui.label(Text::new("Foldery").font(bold(12.)).color(self.p.muted));
+            ui.label(
+                Text::new("Foldery")
+                    .font(bold(theme::UI_TEXT))
+                    .color(self.p.muted),
+            );
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
                 ui.add_space(8.);
-                let mut icon = chrome::Icon::Reload;
-                let mut hint = "Odśwież foldery";
-                if let Some((ok, start)) = self.workspace.feedback {
-                    let age = (ui.input(|i| i.time) - start) as f32;
-                    if age < 1.6 {
-                        let scale = (age / 0.14).min((1.6 - age) / 0.18).clamp(0., 1.);
-                        icon = chrome::Icon::RefreshResult(ok, scale);
-                        hint = if ok {
-                            "Odświeżono foldery"
-                        } else {
-                            "Nie udało się odświeżyć folderów"
-                        };
-                        if scale < 1. {
-                            ui.ctx().request_repaint();
-                        } else {
-                            ui.ctx()
-                                .request_repaint_after(std::time::Duration::from_secs_f32(
-                                    (1.42 - age).max(0.),
-                                ));
-                        }
-                    } else {
-                        self.workspace.feedback = None;
-                    }
-                }
-                if chrome::tool(ui, self.p, icon, hint, vec2(26., 26.), true).clicked() {
+                if chrome::refresh_button(
+                    ui,
+                    self.p,
+                    &mut self.workspace.feedback,
+                    [
+                        "Odśwież foldery",
+                        "Odświeżono foldery",
+                        "Nie udało się odświeżyć folderów",
+                    ],
+                    true,
+                ) {
                     self.refresh_folders(ui.ctx());
                 }
                 if chrome::tool(
@@ -1116,12 +1082,13 @@ impl App {
                     item.file_name().unwrap_or_default().to_string_lossy()
                 ))
                 .color(self.p.accent2)
-                .size(12.),
+                .size(theme::UI_TEXT),
             );
         }
         list_scroll_style(ui, self.p);
         egui::ScrollArea::both()
             .id_salt(("folders", &root))
+            .animated(false)
             .auto_shrink([false, false])
             .show_viewport(ui, |ui, viewport| {
                 let right = ui.min_rect().left() + viewport.right();
@@ -1194,7 +1161,7 @@ impl App {
                         egui::Sense::hover()
                     },
                 );
-                if button.gained_focus() {
+                if ScrollArea::keyboard_focus(&button) {
                     button.scroll_to_me(None);
                 }
                 let popup = egui::Popup::menu(&button).id(egui::Id::unique(("tree-menu", &path)));
@@ -1297,7 +1264,11 @@ impl App {
                         let painter = ui
                             .ctx()
                             .layer_painter(egui::LayerId::new(egui::Order::Tooltip, r.id));
-                        let g = painter.layout_no_wrap(label.to_string(), bold(13.), self.p.text);
+                        let g = painter.layout_no_wrap(
+                            label.to_string(),
+                            bold(theme::UI_TEXT),
+                            self.p.text,
+                        );
                         let at = pos + vec2(16., 16.);
                         painter.rect_filled(
                             egui::Rect::from_min_size(at, g.size()).expand(6.),
@@ -1348,22 +1319,26 @@ impl App {
             let center = origin + vec2(19., 0.);
             if dir {
                 chrome::paint_icon(&painter, chrome::Icon::Folder, center, color);
-                painter.text(
-                    center + vec2(16., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    label.as_ref(),
-                    FontId::proportional(13.),
-                    self.p.text,
-                );
+                rail_label(&painter, center + vec2(16., 0.), &label, self.p.text);
             } else if ui.is_rect_visible(rect) {
+                let moving = self.workspace.moving.as_ref() == Some(&path);
+                chrome::paint_icon(
+                    &painter,
+                    chrome::Icon::Project,
+                    center,
+                    if current || moving {
+                        self.p.accent2
+                    } else {
+                        self.p.muted
+                    },
+                );
                 project_label(
                     &painter,
-                    center,
+                    center + vec2(16., 0.),
                     &label,
                     self.p,
                     current,
-                    self.workspace.moving.as_ref() == Some(&path),
-                    self.workspace.unlocked_icon(&path),
+                    self.project_access(&path) == Some(false),
                 );
             }
             let r = r.on_hover_text(path.display().to_string());
@@ -1373,8 +1348,7 @@ impl App {
                 self.workspace.reveal = None;
                 r.request_focus();
                 r.scroll_to_me(None);
-            }
-            if r.gained_focus() {
+            } else if ScrollArea::keyboard_focus(&r) {
                 r.scroll_to_me(None);
             }
             let expand = r.has_focus()
@@ -1445,7 +1419,7 @@ impl App {
                 start + vec2(12., 0.),
                 egui::Align2::LEFT_CENTER,
                 "Brak hostów",
-                FontId::proportional(13.),
+                FontId::proportional(theme::UI_TEXT),
                 self.p.muted,
             );
             return;
@@ -1453,7 +1427,7 @@ impl App {
         let mut selected = None;
         let len = self.rows.len();
         let label_width = *self.workspace.host_width.get_or_insert_with(|| {
-            let font = FontId::proportional(13.);
+            let font = FontId::proportional(theme::UI_TEXT);
             ui.fonts_mut(|f| {
                 self.rows
                     .iter()
@@ -1468,7 +1442,7 @@ impl App {
         });
         let width = ui
             .available_width()
-            .max(50. + depth as f32 * 18. + label_width);
+            .max(80. + depth as f32 * 18. + label_width);
         let cursor = &mut self.workspace.host_cursor;
         *cursor = (*cursor).min(len - 1);
         let id = ui.make_persistent_id("host-list");
@@ -1498,7 +1472,10 @@ impl App {
                 }
             });
             if *cursor != before || response.gained_focus() {
-                ui.scroll_to_rect(row_rect(*cursor), None);
+                let mut target = row_rect(*cursor);
+                target.min.x = ui.clip_rect().center().x;
+                target.max.x = target.min.x + 1.;
+                ui.scroll_to_rect(target, None);
             }
         }
         let visible = area.intersect(ui.clip_rect());
@@ -1528,15 +1505,12 @@ impl App {
                 origin + vec2(19., 0.),
                 if active { self.p.accent2 } else { self.p.muted },
             );
-            ui.painter()
-                .with_clip_rect(rect.intersect(ui.clip_rect()))
-                .text(
-                    origin + vec2(35., 0.),
-                    egui::Align2::LEFT_CENTER,
-                    &name,
-                    FontId::proportional(13.),
-                    if active { self.p.accent2 } else { self.p.text },
-                );
+            rail_label(
+                &ui.painter().with_clip_rect(rect.intersect(ui.clip_rect())),
+                origin + vec2(35., 0.),
+                &name,
+                if active { self.p.accent2 } else { self.p.text },
+            );
             if r.on_hover_text(format!("{} · {name}", kind.label()))
                 .clicked()
             {
@@ -1553,7 +1527,9 @@ impl App {
         let h = ui.available_height();
         ui.push_id((SECTIONS[page], &self.project.path.clone()), |ui| {
             ui.set_clip_rect(ui.clip_rect().intersect(ui.available_rect_before_wrap()));
-            if page == 0 {
+            if page == PROJECTS {
+                self.projects_page(ui);
+            } else if page == 0 {
                 self.scan_page(ui);
             } else if self.project.reviews.is_empty() {
                 ui.add_space(h * 0.28);
@@ -1584,7 +1560,7 @@ impl App {
     }
 }
 
-fn check_sidecars(project: &Path) -> Result<()> {
+pub(super) fn check_sidecars(project: &Path) -> Result<()> {
     for suffix in ["-wal", "-shm", "-journal"] {
         let mut side = project.as_os_str().to_owned();
         side.push(suffix);
@@ -1596,47 +1572,85 @@ fn check_sidecars(project: &Path) -> Result<()> {
     Ok(())
 }
 
+// Zmieniamy przezroczystość samych liter, więc tło zaznaczenia pozostaje widoczne.
+fn rail_label(
+    painter: &egui::Painter,
+    start: egui::Pos2,
+    label: &str,
+    color: egui::Color32,
+) -> egui::Rect {
+    faded_label(painter, start, label, color, true)
+}
+
+pub(super) fn faded_label(
+    painter: &egui::Painter,
+    start: egui::Pos2,
+    label: &str,
+    color: egui::Color32,
+    fade_left: bool,
+) -> egui::Rect {
+    let mut text = painter.layout_no_wrap(
+        label.to_owned(),
+        FontId::proportional(theme::UI_TEXT),
+        color,
+    );
+    let at = start - vec2(0., text.size().y / 2.);
+    let bounds = egui::Rect::from_min_size(at, text.size());
+    let clip = painter.clip_rect();
+    if bounds.intersects(clip) {
+        let end = clip.right() - 6.;
+        let left = if fade_left {
+            clip.left() + 4.
+        } else {
+            f32::NEG_INFINITY
+        };
+        if bounds.right() > end - 24. || bounds.left() < left {
+            for row in &mut std::sync::Arc::make_mut(&mut text).rows {
+                let origin = at.x + row.pos.x;
+                for vertex in &mut std::sync::Arc::make_mut(&mut row.row).visuals.mesh.vertices {
+                    let x = origin + vertex.pos.x;
+                    let fade = ((end - x) / 24.).min((x - left) / 12.).clamp(0., 1.);
+                    vertex.color = vertex.color.gamma_multiply(fade);
+                }
+            }
+        }
+        painter.galley(at, text, color);
+    }
+    bounds
+}
+
 fn project_label(
     painter: &egui::Painter,
     center: egui::Pos2,
     name: &str,
     p: Palette,
     current: bool,
-    moving: bool,
-    unlocked: Option<bool>,
+    locked: bool,
 ) {
-    let color = if current || moving {
-        p.accent2
-    } else {
-        p.muted
-    };
-    chrome::paint_icon(painter, chrome::Icon::Project, center, color);
-    let max_x = painter.clip_rect().right() - if unlocked.is_some() { 17. } else { 0. };
+    let max_x = painter.clip_rect().right() - if locked { 17. } else { 0. };
     let mut clip = painter.clip_rect();
     clip.max.x = max_x;
-    let bounds = painter.with_clip_rect(clip).text(
-        center + vec2(16., 0.),
-        egui::Align2::LEFT_CENTER,
+    let bounds = rail_label(
+        &painter.with_clip_rect(clip),
+        center,
         name,
-        FontId::proportional(13.),
         if current { p.accent2 } else { p.text },
     );
-    if let Some(open) = unlocked {
+    if locked {
         let c = egui::pos2(bounds.right().min(max_x) + 10., center.y + 1.6);
-        let pen = Stroke::new(1., if open { p.accent2 } else { p.muted });
+        let pen = Stroke::new(1., p.muted);
         painter.rect_stroke(
             egui::Rect::from_center_size(c, vec2(7.2, 5.6)),
             1.2,
             pen,
             egui::StrokeKind::Middle,
         );
-        let offset = if open { 4. } else { 0. };
-        let mut arc = vec![c + vec2(offset - 2., -2.8)];
+        let mut arc = vec![c + vec2(-2., -2.8)];
         for i in 0..=10 {
             let a = i as f32 * std::f32::consts::PI / 10.;
-            arc.push(c + vec2(offset - 2. * a.cos(), -4. - 2. * a.sin()));
+            arc.push(c + vec2(-2. * a.cos(), -4. - 2. * a.sin()));
         }
-        arc.push(c + vec2(offset + 2., if open { -3.6 } else { -2.8 }));
+        arc.push(c + vec2(2., -2.8));
         painter.add(egui::Shape::line(arc, pen));
     }
 }
@@ -1663,11 +1677,11 @@ pub(super) fn host_label(row: &super::hosts::Row) -> String {
 }
 
 fn tree_width(ui: &Ui, depth: usize, label: &str) -> f32 {
-    50. + 18. * depth as f32
+    80. + 18. * depth as f32
         + ui.painter()
             .layout_no_wrap(
                 label.to_owned(),
-                FontId::proportional(13.),
+                FontId::proportional(theme::UI_TEXT),
                 ui.visuals().text_color(),
             )
             .size()
@@ -1721,6 +1735,70 @@ pub(super) fn children(path: &Path) -> Result<Vec<(PathBuf, bool)>> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn project_labels_only_draw_a_closed_lock_when_needed() {
+        let ctx = egui::Context::default();
+        for locked in [false, true] {
+            let mut out = ctx.run_ui(Default::default(), |ui| {
+                project_label(
+                    ui.painter(),
+                    egui::pos2(16., 25.),
+                    "Domek3",
+                    theme::DARK,
+                    false,
+                    locked,
+                );
+            });
+            out.textures_delta.clear();
+            let shapes: Vec<_> = out
+                .shapes
+                .iter()
+                .filter(|s| !matches!(s.shape, egui::Shape::Noop))
+                .collect();
+            assert_eq!(shapes.len(), if locked { 3 } else { 1 });
+            assert!(
+                matches!(&shapes[0].shape,egui::Shape::Text(t) if t.galley.text()=="Domek3" && (t.pos.x-16.).abs()<1.)
+            );
+            if locked {
+                assert!(
+                    matches!(&shapes[2].shape,egui::Shape::Path(p) if p.points.first().unwrap().y==p.points.last().unwrap().y)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn rail_text_fades_before_actions() {
+        let ctx = egui::Context::default();
+        let mut out = ctx.run_ui(Default::default(), |ui| {
+            let clip = egui::Rect::from_min_size(egui::Pos2::ZERO, vec2(130., 28.));
+            rail_label(
+                &ui.painter().with_clip_rect(clip),
+                egui::pos2(16., 14.),
+                "Bardzo długa nazwa projektu przy przycisku",
+                egui::Color32::WHITE,
+            );
+        });
+        let text = out
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) => Some(t),
+                _ => None,
+            })
+            .unwrap();
+        out.textures_delta.clear();
+        let vertices = &text.galley.rows[0].visuals.mesh.vertices;
+        assert!(vertices.iter().any(|v| v.color.a() == 255));
+        assert!(vertices.iter().any(|v| (1..255).contains(&v.color.a())));
+        assert!(
+            vertices
+                .iter()
+                .filter(|v| v.pos.x + text.pos.x >= 124.)
+                .all(|v| v.color.a() == 0)
+        );
+    }
+
     #[test]
     fn reload_button_aligned_and_feedback_expires() -> Result<()> {
         use egui::{Event, PointerButton};
@@ -1827,6 +1905,9 @@ mod tests {
             let mut out = ctx.run_ui(input, |ui| a.shell(ui));
             out.textures_delta.clear();
         };
+        press(&mut a, Key::Num4, M::COMMAND);
+        assert_eq!(a.workspace.current.0, PROJECTS);
+        press(&mut a, Key::ArrowLeft, M::ALT);
         press(&mut a, Key::Num3, M::COMMAND);
         assert_eq!(a.workspace.current.0, 2);
         press(&mut a, Key::ArrowLeft, M::ALT);
@@ -2208,13 +2289,31 @@ mod tests {
             out.textures_delta.clear();
             let mut dots = vec![];
             let mut project = None;
+            let mut faded = false;
             for shape in out.shapes {
                 match shape.shape {
                     egui::Shape::Circle(c) if (c.radius - 1.4).abs() < 0.01 => dots.push(c.center),
                     egui::Shape::Text(t) if t.galley.text() == name => project = Some(t.pos.x),
+                    egui::Shape::Text(t) if t.galley.text() == folder.trim() => {
+                        let edge = shape.clip_rect.right() - 6.;
+                        let vertices = &t.galley.rows[0].visuals.mesh.vertices;
+                        faded = vertices.iter().any(|v| {
+                            let x = t.pos.x + v.pos.x;
+                            x > edge - 24. && x < edge && (1..255).contains(&v.color.a())
+                        });
+                        assert!(
+                            vertices
+                                .iter()
+                                .all(|v| t.pos.x + v.pos.x < edge || v.color.a() == 0)
+                        );
+                    }
                     _ => {}
                 }
             }
+            assert!(
+                faded,
+                "Brak gradientu nazwy folderu przy przesunięciu {offset}"
+            );
             (dots, project.unwrap())
         };
         frame(0.);
@@ -2227,7 +2326,7 @@ mod tests {
     }
 
     #[test]
-    fn three_scroll_regions_do_not_move_headers() -> Result<()> {
+    fn sidebar_limits_recents_and_scrolls_pins_without_moving_headers() -> Result<()> {
         use egui::{Event, MouseWheelSource, MouseWheelUnit, TouchPhase};
         let d = tempfile::tempdir()?;
         for i in 0..24 {
@@ -2271,7 +2370,15 @@ mod tests {
                 .collect::<BTreeMap<_, _>>()
         };
         let initial = frame(vec![]);
-        assert!(initial.keys().filter(|s| s.starts_with("Pinned")).count() <= 10);
+        assert_eq!(
+            initial.keys().filter(|s| s.starts_with("Pinned")).count(),
+            4
+        );
+        assert_eq!(
+            initial.keys().filter(|s| s.starts_with("Recent")).count(),
+            3
+        );
+        assert!(initial.contains_key("Recent23"));
         let mut before = initial.clone();
         for prefix in ["Pinned", "Recent", "Folder0"] {
             // Use the top row in screen order. Recents are newest first, so
@@ -2294,7 +2401,11 @@ mod tests {
             for title in ["Przypięte   ▾", "Ostatnie   ▾", "Foldery"] {
                 assert_eq!(after[title], initial[title]);
             }
-            assert_ne!(before.get(label), after.get(label), "{prefix}");
+            assert_eq!(
+                before.get(label) == after.get(label),
+                prefix == "Recent",
+                "{prefix}"
+            );
             before = after;
         }
         Ok(())
@@ -2331,8 +2442,8 @@ mod tests {
             if pass == 2 {
                 for label in [
                     "Czy usunąć projekt „Domek”?",
-                    "Ta operacja jest nieodwracalna.",
-                    "Usuń",
+                    "Tej operacji nie można cofnąć.",
+                    "Usuń projekt",
                     "Anuluj",
                 ] {
                     assert!(

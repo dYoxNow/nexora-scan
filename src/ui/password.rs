@@ -3,6 +3,7 @@ use zeroize::Zeroizing;
 
 pub(super) enum Intent {
     Open,
+    Remember,
     Change,
     New(Option<PathBuf>),
     Save,
@@ -22,7 +23,7 @@ pub(super) struct Prompt {
 
 impl App {
     pub(super) fn prompt(&mut self, path: PathBuf, action: Intent) -> Result<()> {
-        if !matches!(action, Intent::Open | Intent::Change) {
+        if !matches!(action, Intent::Open | Intent::Remember | Intent::Change) {
             state::check_project_name(&path)?;
             ensure!(
                 !path.try_exists()?,
@@ -46,15 +47,29 @@ impl App {
     fn submit_password(&mut self, q: &Prompt) -> Result<()> {
         let path = q.path.clone();
         let password = q.password.as_str();
-        if !matches!(q.action, Intent::Open) {
+        if !matches!(q.action, Intent::Open | Intent::Remember) {
             crate::system::project_crypto::Key::validate_password(password)?;
             ensure!(password == q.repeat.as_str(), "Wpisane hasła różnią się.");
         }
         match &q.action {
             Intent::Open => {
                 let db = Store::unlock(&path, password)?;
-                let project = Project::read(db, path)?;
+                if self.external_project(&path)? {
+                    return self.begin_import(path, db, password, q.history);
+                }
+                let project = Project::read(db, path.clone())?;
                 self.unlocked(project, q.history);
+                self.remember_password(&path, password);
+                Ok(())
+            }
+            Intent::Remember => {
+                let db = Store::unlock(&path, password)?;
+                let vault = self.security.vault.as_mut().context("Brak magazynu.")?;
+                vault.put(&path, password)?;
+                self.workspace
+                    .keys
+                    .insert(path, db.session_key().context("Brak klucza.")?);
+                self.message = "Zaktualizowano hasło w magazynie.".into();
                 Ok(())
             }
             Intent::Change => {
@@ -72,8 +87,9 @@ impl App {
                     None
                 };
                 let key = Store::change_password(&path, &q.old, password, active)?;
-                self.workspace.keys.insert(path, key);
+                self.workspace.keys.insert(path.clone(), key);
                 self.message = "Zmieniono hasło projektu.".into();
+                self.remember_password(&path, password);
                 Ok(())
             }
             Intent::New(source) => self.create_protected(path, source.clone(), password),
@@ -87,48 +103,87 @@ impl App {
             return;
         };
         let changing = matches!(q.action, Intent::Change);
-        let creating = !matches!(q.action, Intent::Open);
+        let creating = !matches!(q.action, Intent::Open | Intent::Remember);
         let mut submit = false;
         let mut cancel = false;
         let p = self.p;
         let mut fields = Vec::new();
-        let modal=egui::Modal::new(egui::Id::unique(("project-password",q.id))).show(ctx,|ui|{
-            ui.set_width(408.);
-            ui.label(Text::new(if changing{"Zmień hasło projektu"}else if creating{"Ustaw hasło projektu"}else{"Odblokuj projekt"}).font(bold(19.)));
-            ui.add(egui::Label::new(Text::new(q.path.display().to_string()).size(12.).color(p.muted)).wrap());
-            ui.add_space(6.);
-            let input=|ui:&mut Ui,value:&mut String,hint:&str|{
-                ui.add(egui::TextEdit::singleline(value).password(true).hint_text(hint).desired_width(f32::INFINITY).min_size(vec2(0.,32.)))
-            };
-            let enter=ui.input(|i|i.key_pressed(Key::Enter));
-            let old=changing.then(||input(ui,&mut q.old,"Obecne hasło"));
-            let first=input(ui,&mut q.password,if changing{"Nowe hasło"}else{"Hasło projektu"});
-            if let Some(old)=old{
-                fields.push(old.id);
-                if std::mem::take(&mut q.focus){old.request_focus();}
-                if enter && old.lost_focus(){first.request_focus();}
-            }
-            fields.push(first.id);
-            if std::mem::take(&mut q.focus){first.request_focus();}
-            if creating {
-                let second=input(ui,&mut q.repeat,"Powtórz hasło");
-                fields.push(second.id);
-                if enter && first.lost_focus(){second.request_focus();}
-                submit=enter && second.lost_focus();
-                ui.label(Text::new("Minimum 8 znaków, w tym litera, cyfra i znak specjalny. Bez hasła nie odzyskasz projektu.").size(13.).color(p.muted));
-            } else{
-                submit=enter && first.lost_focus();
-            }
-            if !q.error.is_empty(){ui.colored_label(p.bad,&q.error);}
-            ui.add_space(6.);
-            ui.horizontal(|ui|{
-                cancel=ui.add(ghost(&p,"Anuluj")).clicked();
-                ui.with_layout(Flow::right_to_left(Align::Center),|ui|{
-                    submit|=ui.add(primary(&p,if changing{"Zmień hasło"}else if creating{"Zapisz i zaszyfruj"}else{"Odblokuj"})).clicked();
-                });
-            });
-        });
-        cancel |= modal.should_close();
+        let title = match q.action {
+            Intent::Change => "Zmień hasło projektu",
+            Intent::Remember => "Aktualizuj zapisane hasło",
+            Intent::Open => "Odblokuj projekt",
+            _ => "Ustaw hasło projektu",
+        };
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique(("project-password", q.id)),
+            chrome::Icon::Lock,
+            title,
+            438.,
+            |ui| {
+                let path = q.path.display().to_string();
+                ui.add(egui::Label::new(Text::new(&path).color(p.muted)).truncate())
+                    .on_hover_text(path);
+                let enter = ui.input(|i| i.key_pressed(Key::Enter));
+                let mut focus_next = std::mem::take(&mut q.focus);
+                let mut input = |ui: &mut Ui, value: &mut String, label: &str| {
+                    dialog::label(ui, p, label);
+                    let r = ui.add(
+                        dialog::input(value, "Wpisz hasło")
+                            .password(true)
+                            .id_salt(label),
+                    );
+                    fields.push(r.id);
+                    if r.changed() {
+                        q.error.clear();
+                    }
+                    if focus_next {
+                        r.request_focus();
+                    }
+                    focus_next = enter && r.lost_focus();
+                };
+                if changing {
+                    input(ui, &mut q.old, "Obecne hasło");
+                }
+                input(
+                    ui,
+                    &mut q.password,
+                    if changing {
+                        "Nowe hasło"
+                    } else {
+                        "Hasło projektu"
+                    },
+                );
+                if creating {
+                    input(ui, &mut q.repeat, "Powtórz hasło");
+                    dialog::note(
+                        ui,
+                        p,
+                        "Minimum 8 znaków, w tym litera, cyfra i znak specjalny. Zachowaj hasło do odzyskania projektu.",
+                    );
+                }
+                let valid = !q.password.is_empty()
+                    && (!changing || !q.old.is_empty())
+                    && (!creating
+                        || (crate::system::project_crypto::Key::validate_password(&q.password)
+                            .is_ok()
+                            && q.password == q.repeat));
+                if creating && !q.repeat.is_empty() && q.password != q.repeat {
+                    ui.colored_label(p.warn, "Wpisane hasła różnią się.");
+                }
+                dialog::error(ui, p, &q.error);
+                let action = match q.action {
+                    Intent::Change => "Zmień hasło",
+                    Intent::Remember => "Aktualizuj wpis",
+                    Intent::Open => "Odblokuj",
+                    _ => "Zapisz i zaszyfruj",
+                };
+                (cancel, submit) = dialog::footer(ui, p, action, valid, false);
+                submit |= focus_next && valid;
+            },
+        );
+        cancel |= close;
         if cancel || submit {
             ctx.data_mut(|d| {
                 for id in fields {
@@ -202,6 +257,71 @@ mod tests {
         app.switch_project(other.clone())?;
         assert_eq!(app.project.path, other);
         assert!(app.password.is_none());
+        Ok(())
+    }
+
+    #[test]
+    fn external_unlock_stages_before_any_write() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let root = d.path().join("Projekty");
+        std::fs::create_dir(&root)?;
+        let src = d.path().join("Zewnętrzny.nexora");
+        let pass = "Testowe1!";
+        let mut a = App::default();
+        a.show_sample()?;
+        a.save_protected(src.clone(), pass)?;
+        let mut b = App::default();
+        b.workspace.root = Some(root.clone());
+        b.workspace.init();
+        b.switch_project(src.clone())?;
+        let mut q = b.password.take().unwrap();
+        q.password.push_str("Błędne1!");
+        assert!(b.submit_password(&q).is_err());
+        assert!(b.transfer.is_none());
+        q.password = Zeroizing::new(pass.into());
+        b.submit_password(&q)?;
+        assert!(b.transfer.is_some() && b.project.db.is_none());
+        assert_eq!(std::fs::read_dir(&root)?.count(), 0);
+        let ctx = egui::Context::default();
+        let mut frame = |events| {
+            let mut out = ctx.run_ui(
+                egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        vec2(1040., 640.),
+                    )),
+                    events,
+                    ..Default::default()
+                },
+                |ui| b.shell(ui),
+            );
+            out.textures_delta.clear();
+            out.shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == "Importuj projekt" => {
+                    Some(t.visual_bounding_rect().center())
+                }
+                _ => None,
+            })
+        };
+        for _ in 0..4 {
+            frame(vec![]);
+        }
+        let pos = frame(vec![]).unwrap();
+        for pressed in [true, false] {
+            frame(vec![
+                egui::Event::PointerMoved(pos),
+                egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        assert!(b.transfer.is_none());
+        assert_eq!(b.project.path, root.join("Zewnętrzny.nexora"));
+        assert_eq!(b.rows.len(), a.rows.len());
+        assert_eq!(Store::unlock(&b.project.path, pass)?.scans()?.len(), 2);
         Ok(())
     }
 

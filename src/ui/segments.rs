@@ -167,47 +167,34 @@ impl App {
         let p = self.p;
         let mut accept = false;
         let mut cancel = false;
-        egui::Modal::new(egui::Id::unique("consent-dialog")).show(ctx, |ui| {
-            ui.set_width(420.);
-            ui.label(Text::new("Zgoda na badanie sieci").font(bold(17.)));
-            ui.add_space(6.);
-            ui.label(
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("consent-dialog"),
+            chrome::Icon::Scan,
+            "Zgoda na badanie sieci",
+            450.,
+            |ui| {
+                ui.label(
                 Text::new(
                     "Skan wysyła pakiety do urządzeń w badanej sieci. Wykonuj go tylko za zgodą właściciela sieci.",
                 )
-                .size(13.)
+                .size(theme::UI_TEXT)
                 .color(p.muted),
             );
-            ui.add_space(8.);
-            ui.checkbox(
-                &mut self.segment.consent_given,
-                "Mam zgodę właściciela sieci na to badanie",
-            );
-            ui.horizontal(|ui| {
-                ui.label(Text::new("Numer zlecenia").size(13.).color(p.muted));
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.segment.order_no)
-                        .min_size(vec2(0., theme::FIELD_H))
-                        .margin(Margin::ZERO)
-                        .align(egui::Align2::LEFT_CENTER)
-                        .desired_width(ui.available_width())
-                        .hint_text("opcjonalnie"),
+                ui.add_space(8.);
+                ui.checkbox(
+                    &mut self.segment.consent_given,
+                    "Mam zgodę właściciela sieci na to badanie",
                 );
-            });
-            ui.add_space(8.);
-            ui.horizontal(|ui| {
-                if ui
-                    .add_enabled(self.segment.consent_given, primary(&p, "Skanuj"))
-                    .clicked()
-                {
-                    accept = true;
-                }
-                if ui.add(ghost(&p, "Anuluj")).clicked() {
-                    cancel = true;
-                }
-            });
-        });
-        if cancel {
+                dialog::label(ui, p, "Numer zlecenia");
+                ui.add(dialog::input(&mut self.segment.order_no, "Opcjonalnie"));
+                (cancel, accept) =
+                    dialog::footer(ui, p, "Skanuj", self.segment.consent_given, false);
+            },
+        );
+        if cancel || close {
+            accept = false;
             self.segment.consent_dialog = false;
             self.segment.consent_given = false;
         }
@@ -319,13 +306,14 @@ impl App {
 
     /// Pole „Segment” nad zakresem adresów w widoku Skan.
     pub(super) fn segment_field(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Segment");
         let p = self.p;
         let (current, label, warning) = self.chosen_segment();
         let proposal_new =
             matches!(&self.segment.proposal, Some(Proposal::New(s)) if s.id == current);
         ui.add_enabled_ui(!self.busy() && self.project.db.is_some(), |ui| {
             ui.horizontal(|ui| {
-                ui.label(Text::new("Segment").size(13.).color(p.muted));
+                ui.label(Text::new("Segment").size(theme::UI_TEXT).color(p.muted));
                 // Przyciski od prawej, lista wypełnia resztę wiersza (bez wychodzenia poza panel).
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui
@@ -375,7 +363,11 @@ impl App {
                 });
             });
             ui.horizontal(|ui| {
-                ui.label(Text::new("Punkt podłączenia").size(13.).color(p.muted));
+                ui.label(
+                    Text::new("Punkt podłączenia")
+                        .size(theme::UI_TEXT)
+                        .color(p.muted),
+                );
                 ui.add(
                     egui::TextEdit::singleline(&mut self.segment.attachment)
                         .min_size(vec2(0., theme::FIELD_H))
@@ -387,11 +379,11 @@ impl App {
             });
         });
         if let Some(w) = warning {
-            ui.label(Text::new(w).size(12.5).color(p.warn));
+            ui.label(Text::new(w).size(theme::UI_TEXT).color(p.warn));
         } else if proposal_new {
             ui.label(
                 Text::new("Nowa sieć: segment zostanie dodany do projektu przy zapisie skanu.")
-                    .size(12.5)
+                    .size(theme::UI_TEXT)
                     .color(p.muted),
             );
         }
@@ -402,7 +394,7 @@ impl App {
                     "Przegląd „{}”: {count} skan(ów). Następny skan dopisze się do tego przeglądu.",
                     v.name
                 ))
-                .size(12.5)
+                .size(theme::UI_TEXT)
                 .color(p.muted),
             );
         }
@@ -425,105 +417,133 @@ impl App {
                     *m.entry(*s).or_default() += 1;
                     m
                 });
-        egui::Window::new(Text::new(crate::i18n::tr("Segmenty projektu")).font(bold(17.)))
-            .open(&mut open)
-            .collapsible(false)
-            .resizable(true)
-            .default_width(620.)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
-            .show(ctx, |ui| {
+        let close = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("segments-editor"),
+            chrome::Icon::Network,
+            "Segmenty projektu",
+            780.,
+            |ui| {
                 ui.label(
                     Text::new("Segment to osobna sieć: fizycznie odseparowana, VLAN, sieć za routerem albo VPN. Hosty dopasowuje się tylko w obrębie segmentu, więc ta sama adresacja w dwóch sieciach nie tworzy konfliktów.")
-                        .size(12.5)
+                        .size(theme::UI_TEXT)
                         .color(p.muted),
                 );
                 ui.add_space(6.);
-                ScrollArea::vertical().max_height(420.).show(ui, |ui| {
-                    for s in &mut self.project.segments {
-                        theme::card(&p).show(ui, |ui| {
-                            ui.set_width(ui.available_width());
-                            ui.horizontal(|ui| {
-                                changed |= ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut s.name)
-                                            .min_size(vec2(0., theme::FIELD_H))
-                                            .margin(Margin::ZERO)
-                                            .align(egui::Align2::LEFT_CENTER)
-                                            .desired_width(220.),
-                                    )
-                                    .changed();
-                                egui::ComboBox::from_id_salt(("segment-kind", s.id))
-                                    .selected_text(s.kind.label_pl())
-                                    .show_ui(ui, |ui| {
-                                        for k in SegmentKind::ALL {
-                                            changed |= ui
-                                                .selectable_value(&mut s.kind, k, k.label_pl())
-                                                .changed();
-                                        }
-                                    });
-                                ui.label(Text::new("VLAN").size(12.5).color(p.muted));
-                                let mut vlan = s.vlan.unwrap_or(0);
-                                if ui
-                                    .add(egui::DragValue::new(&mut vlan).range(0..=4094))
-                                    .on_hover_text("0 = brak")
-                                    .changed()
-                                {
-                                    s.vlan = (vlan > 0).then_some(vlan);
-                                    changed = true;
-                                }
-                                let scans = counts.get(&s.id).copied().unwrap_or(0);
-                                ui.label(
-                                    Text::new(format!("{scans} skan(ów)")).size(12.5).color(p.muted),
-                                );
-                                if scans == 0
-                                    && ui
-                                        .add(Button::new(Text::new("Usuń").size(12.5).color(p.bad)).frame(false))
-                                        .clicked()
-                                {
-                                    remove = Some(s.id);
-                                }
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(Text::new("Notatka").size(12.5).color(p.muted));
-                                changed |= ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut s.note)
-                                            .min_size(vec2(0., theme::FIELD_H))
-                                            .margin(Margin::ZERO)
-                                            .align(egui::Align2::LEFT_CENTER)
-                                            .desired_width(ui.available_width()),
-                                    )
-                                    .changed();
-                            });
-                            ui.horizontal(|ui| {
-                                ui.label(Text::new("Oczekiwany serwer DHCP").size(12.5).color(p.muted));
-                                let mut dhcp = s.expected_dhcp.clone().unwrap_or_default();
-                                if ui
-                                    .add(
-                                        egui::TextEdit::singleline(&mut dhcp)
-                                            .min_size(vec2(0., theme::FIELD_H))
-                                            .margin(Margin::ZERO)
-                                            .align(egui::Align2::LEFT_CENTER)
-                                            .desired_width(160.)
-                                            .hint_text("np. 10.0.0.1"),
-                                    )
-                                    .changed()
-                                {
-                                    s.expected_dhcp = (!dhcp.trim().is_empty()).then(|| dhcp.trim().to_owned());
-                                    changed = true;
-                                }
-                                if !s.ranges.is_empty() {
+                egui::ScrollArea::vertical()
+                    .max_height((ctx.content_rect().height() - 270.).clamp(150., 420.))
+                    .show(ui, |ui| {
+                        for s in &mut self.project.segments {
+                            theme::card(&p).show(ui, |ui| {
+                                ui.set_width(ui.available_width());
+                                ui.horizontal(|ui| {
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut s.name)
+                                                .min_size(vec2(0., theme::FIELD_H))
+                                                .margin(Margin::ZERO)
+                                                .align(egui::Align2::LEFT_CENTER)
+                                                .desired_width(220.),
+                                        )
+                                        .changed();
+                                    egui::ComboBox::from_id_salt(("segment-kind", s.id))
+                                        .selected_text(s.kind.label_pl())
+                                        .show_ui(ui, |ui| {
+                                            for k in SegmentKind::ALL {
+                                                changed |= ui
+                                                    .selectable_value(&mut s.kind, k, k.label_pl())
+                                                    .changed();
+                                            }
+                                        });
+                                    ui.label(Text::new("VLAN").size(theme::UI_TEXT).color(p.muted));
+                                    let mut vlan = s.vlan.unwrap_or(0);
+                                    if ui
+                                        .add(egui::DragValue::new(&mut vlan).range(0..=4094))
+                                        .on_hover_text("0 = brak")
+                                        .changed()
+                                    {
+                                        s.vlan = (vlan > 0).then_some(vlan);
+                                        changed = true;
+                                    }
+                                    let scans = counts.get(&s.id).copied().unwrap_or(0);
                                     ui.label(
-                                        Text::new(format!("Zakresy: {}", s.ranges.join(", ")))
-                                            .size(12.5)
+                                        Text::new(format!("{scans} skan(ów)"))
+                                            .size(theme::UI_TEXT)
                                             .color(p.muted),
                                     );
-                                }
+                                    if scans == 0
+                                        && ui
+                                            .add(
+                                                Button::new(
+                                                    Text::new("Usuń")
+                                                        .size(theme::UI_TEXT)
+                                                        .color(p.bad),
+                                                )
+                                                .frame(false),
+                                            )
+                                            .clicked()
+                                    {
+                                        remove = Some(s.id);
+                                    }
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        Text::new("Notatka").size(theme::UI_TEXT).color(p.muted),
+                                    );
+                                    changed |= ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut s.note)
+                                                .min_size(vec2(0., theme::FIELD_H))
+                                                .margin(Margin::ZERO)
+                                                .align(egui::Align2::LEFT_CENTER)
+                                                .desired_width(ui.available_width()),
+                                        )
+                                        .changed();
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.label(
+                                        Text::new("Oczekiwany serwer DHCP")
+                                            .size(theme::UI_TEXT)
+                                            .color(p.muted),
+                                    );
+                                    let mut dhcp = s.expected_dhcp.clone().unwrap_or_default();
+                                    if ui
+                                        .add(
+                                            egui::TextEdit::singleline(&mut dhcp)
+                                                .min_size(vec2(0., theme::FIELD_H))
+                                                .margin(Margin::ZERO)
+                                                .align(egui::Align2::LEFT_CENTER)
+                                                .desired_width(160.)
+                                                .hint_text("np. 10.0.0.1"),
+                                        )
+                                        .changed()
+                                    {
+                                        s.expected_dhcp = (!dhcp.trim().is_empty())
+                                            .then(|| dhcp.trim().to_owned());
+                                        changed = true;
+                                    }
+                                    if !s.ranges.is_empty() {
+                                        ui.label(
+                                            Text::new(format!("Zakresy: {}", s.ranges.join(", ")))
+                                                .size(theme::UI_TEXT)
+                                                .color(p.muted),
+                                        );
+                                    }
+                                });
                             });
-                        });
-                        ui.add_space(4.);
-                    }
-                });
+                            ui.add_space(4.);
+                        }
+                    });
+                if let Some(e) = self
+                    .project
+                    .segments
+                    .iter()
+                    .find_map(|s| s.validate().err())
+                {
+                    dialog::error(ui, p, &e.to_string());
+                }
+                ui.separator();
                 ui.horizontal(|ui| {
                     if ui.add(ghost(&p, "Dodaj segment")).clicked() {
                         let n = self.project.segments.len() + 1;
@@ -532,8 +552,18 @@ impl App {
                             .push(Segment::new(format!("Segment {n}"), SegmentKind::Lan));
                         changed = true;
                     }
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        if ui.add(primary(&p, "Gotowe")).clicked() {
+                            open = false;
+                        }
+                        ui.label(Text::new("Zmiany zapisują się automatycznie").color(p.muted));
+                    });
                 });
-            });
+            },
+        );
+        if close {
+            open = false;
+        }
         if let Some(id) = remove {
             self.project.segments.retain(|s| s.id != id);
             if self.segment.pick == Some(id) {
@@ -588,7 +618,11 @@ impl App {
                 _ => p.warn,
             };
             ui.horizontal_wrapped(|ui| {
-                ui.label(Text::new(info.text(&range)).size(12.5).color(color));
+                ui.label(
+                    Text::new(info.text(&range))
+                        .size(theme::UI_TEXT)
+                        .color(color),
+                );
                 if let RouteInfo::ViaOtherInterface { luid, .. } = info
                     && let Some(i) = self.cards.iter().position(|c| c.luid == luid)
                     && ui.add(ghost(&p, "Wybierz tę kartę")).clicked()
@@ -610,7 +644,7 @@ impl App {
                 .join(", ");
             ui.label(
                 Text::new(format!("Inne adresacje w tym segmencie: {list}"))
-                    .size(12.5)
+                    .size(theme::UI_TEXT)
                     .color(p.warn),
             );
             let mut prefixes: Vec<String> = hints

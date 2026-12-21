@@ -428,6 +428,9 @@ impl App {
         self.refresh();
     }
     pub(super) fn refresh(&mut self) {
+        if let Some(search) = &mut self.search {
+            search.dirty = true;
+        }
         self.workspace.host_width = None;
         self.rows.clear();
         self.map = Map::default();
@@ -485,6 +488,9 @@ impl App {
             "Najpierw zapisz bieżące wyniki (Ctrl+S)."
         );
         self.flush()?;
+        if self.workspace.root.is_some() {
+            return self.begin_local("Nowy obiekt".into(), Intent::New(legacy));
+        }
         let Some((path, _)) = self.ask_save("Nowy obiekt", "nexora") else {
             return Ok(());
         };
@@ -517,6 +523,9 @@ impl App {
         };
         self.flush()?;
         let name = format!("{} - kopia", self.project.site);
+        if self.workspace.root.is_some() {
+            return self.begin_local(name, Intent::Copy);
+        }
         let Some((path, _)) = self.ask_save(&name, "nexora") else {
             return Ok(());
         };
@@ -542,7 +551,11 @@ impl App {
             "Najpierw zapisz bieżące wyniki (Ctrl+S)."
         );
         self.flush()?;
+        let external = self.external_project(&path)?;
         if Store::requires_password(&path)? {
+            if external {
+                return self.prompt(path, Intent::Open);
+            }
             if let Some(key) = self.workspace.keys.get(&path).cloned() {
                 if let Ok(db) = Store::resume(&path, key) {
                     self.replace(Project::read(db, path)?);
@@ -550,7 +563,36 @@ impl App {
                 }
                 self.workspace.keys.remove(&path);
             }
+            if let Some(v) = &self.security.vault
+                && v.contains(&path)
+            {
+                if let Ok(Some(pass)) = v.get(&path)
+                    && let Ok(db) = Store::unlock(&path, &pass)
+                {
+                    self.security.rejected.remove(&path);
+                    self.replace(Project::read(db, path)?);
+                    return Ok(());
+                }
+                self.security.rejected.insert(path.clone());
+            }
             return self.prompt(path, Intent::Open);
+        }
+        if external {
+            let db = match Store::open(&path) {
+                Ok(db) => db,
+                Err(err)
+                    if err
+                        .downcast_ref::<LegacyProject>()
+                        .is_some_and(LegacyProject::can_import) =>
+                {
+                    let mut db =
+                        Store::draft(&path.file_stem().unwrap_or_default().to_string_lossy())?;
+                    db.import_legacy(&path)?;
+                    db
+                }
+                Err(err) => return Err(err),
+            };
+            return self.begin_import(path, db, "", None);
         }
         self.open(path)?;
         if let Some(db) = self.project.db.as_mut() {
@@ -713,6 +755,9 @@ impl App {
         } else {
             self.project.site.trim().to_owned()
         };
+        if self.workspace.root.is_some() {
+            return self.begin_local(name, Intent::Save);
+        }
         let Some((path, _)) = self.ask_save(&name, "nexora") else {
             return Ok(());
         };
@@ -840,6 +885,9 @@ impl App {
 
     /// Odświeża widoki także wtedy, gdy autozapis jest wyłączony.
     pub(super) fn apply_host(&mut self, h: &Host) {
+        if let Some(search) = &mut self.search {
+            search.dirty = true;
+        }
         for r in &mut self.project.reviews {
             if let Some(old) = r.hosts.iter_mut().find(|old| old.id == h.id) {
                 old.copy_description(h);

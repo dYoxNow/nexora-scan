@@ -14,6 +14,17 @@ use crate::{
 };
 use std::{collections::VecDeque, net::IpAddr, time::Instant};
 
+#[derive(Default)]
+pub(super) struct AdapterWatch {
+    show_down: bool,
+    pub last_name: Option<String>,
+    missing: Option<String>,
+    next: Option<Instant>,
+    pending: Option<std::sync::mpsc::Receiver<Result<Vec<Adapter>>>>,
+    manual: bool,
+    feedback: Option<(bool, f64)>,
+}
+
 pub(super) struct Found {
     pub ip: IpAddr,
     pub mac: Option<Mac>,
@@ -645,23 +656,73 @@ pub(super) const OT_KEYS: [&str; 13] = [
 impl App {
     pub(super) fn load_cards(&mut self) -> Result<()> {
         self.cards_loaded = true;
-        let previous = self
-            .cards
-            .get(self.card)
+        self.adapters.pending = None;
+        self.adapters.manual = false;
+        self.adapters.next = Some(Instant::now() + std::time::Duration::from_secs(3));
+        self.update_cards(crate::system::cards()?, true);
+        Ok(())
+    }
+
+    fn update_cards(&mut self, mut cards: Vec<Adapter>, log: bool) {
+        let old = self.cards.get(self.card);
+        let reconnecting = old.is_some_and(|c| !c.active());
+        let previous = old
             .map(|c| c.guid.clone())
             .or_else(|| self.preferred_card.take());
-        self.cards = crate::system::cards()?;
-        self.card = previous
+        let mut selected = previous
             .as_ref()
-            .and_then(|g| self.cards.iter().position(|c| &c.guid == g))
-            .unwrap_or(0);
-        let same =
-            previous.is_some() && previous == self.cards.get(self.card).map(|c| c.guid.clone());
-        if !same || self.range.trim().is_empty() {
-            self.reset_range();
+            .and_then(|g| cards.iter().position(|c| &c.guid == g));
+        self.adapters.missing = None;
+        if let Some(i) = selected
+            && old.is_some()
+            && self.card != i
+        {
+            // Windows sorts by link status. Keep the chosen row stable across reconnects.
+            let card = cards.remove(i);
+            let at = self.card.min(cards.len());
+            cards.insert(at, card);
+            selected = Some(at);
+        }
+        if selected.is_none()
+            && let Some(guid) = &previous
+            && let Some(name) = old
+                .map(|c| c.name.clone())
+                .or_else(|| self.adapters.last_name.clone())
+        {
+            // A removed device can disappear entirely from the Windows snapshot.
+            // Keep only its identity, never stale routes or addresses.
+            let i = self.card.min(cards.len());
+            cards.insert(
+                i,
+                Adapter {
+                    guid: guid.clone(),
+                    name,
+                    kind: old.map(|c| c.kind.clone()).unwrap_or_default(),
+                    status: 6,
+                    ..Default::default()
+                },
+            );
+            self.adapters.missing = Some(guid.clone());
+            selected = Some(i);
+        }
+        let same = selected.is_some();
+        self.card = selected
+            .or_else(|| cards.iter().position(Adapter::active))
+            .unwrap_or(usize::MAX);
+        self.cards = cards;
+        if let Some(c) = self.cards.get(self.card) {
+            self.preferred_card = Some(c.guid.clone());
+            if !same || log {
+                self.term.prompt = format!("nexora-scan@{}", c.name.replace(' ', "-"));
+            }
+            if !same || ((log || reconnecting) && self.range.trim().is_empty() && c.active()) {
+                self.reset_range();
+            }
+        }
+        if !log {
+            return;
         }
         if let Some(c) = self.cards.get(self.card) {
-            self.term.prompt = format!("nexora-scan@{}", c.name.replace(' ', "-"));
             let ip = source_prefix(c)
                 .map(|n| n.to_string())
                 .unwrap_or_else(|| "brak IPv4".into());
@@ -675,10 +736,78 @@ impl App {
                 format!("Karta {} · {} · {ip} · {gw}", c.name, c.description),
             );
         } else {
-            self.term
-                .push(Tone::Warn, "Nie znaleziono kart sieciowych.".to_owned());
+            self.term.push(
+                Tone::Warn,
+                "Nie znaleziono połączonych kart sieciowych.".to_owned(),
+            );
         }
-        Ok(())
+    }
+
+    fn request_cards(&mut self, ctx: &egui::Context, manual: bool) {
+        self.adapters.manual |= manual;
+        if self.adapters.pending.is_some() {
+            return;
+        }
+        let (send, recv) = std::sync::mpsc::channel();
+        self.adapters.pending = Some(recv);
+        let ctx = ctx.clone();
+        std::thread::spawn(move || {
+            let result = crate::system::cards();
+            if send.send(result).is_ok() {
+                ctx.request_repaint();
+            }
+        });
+    }
+
+    pub(super) fn poll_cards(&mut self, ctx: &egui::Context) {
+        if cfg!(test) || !self.cards_loaded {
+            return;
+        }
+        use std::{sync::mpsc::TryRecvError, time::Duration};
+        if let Some(rx) = &self.adapters.pending {
+            let result = match rx.try_recv() {
+                Ok(v) => v,
+                Err(TryRecvError::Empty) => {
+                    ctx.request_repaint_after(Duration::from_secs(1));
+                    return;
+                }
+                Err(TryRecvError::Disconnected) => Err(anyhow::anyhow!("Przerwano odczyt kart.")),
+            };
+            self.adapters.pending = None;
+            let manual = std::mem::take(&mut self.adapters.manual);
+            if manual {
+                self.adapters.feedback = Some((result.is_ok(), ctx.input(|i| i.time)));
+            }
+            match result {
+                Ok(cards) => self.update_cards(cards, manual),
+                Err(e) => {
+                    if manual {
+                        self.message = format!("Błąd odświeżania kart. {e}");
+                    }
+                }
+            }
+            self.adapters.next = Some(Instant::now() + Duration::from_secs(3));
+        }
+        if let Some(next) = self.adapters.next
+            && next > Instant::now()
+        {
+            ctx.request_repaint_after(next.saturating_duration_since(Instant::now()));
+        } else {
+            self.request_cards(ctx, false);
+        }
+    }
+
+    fn visible_cards(&self) -> Vec<usize> {
+        self.cards
+            .iter()
+            .enumerate()
+            .filter_map(|(i, c)| {
+                (i == self.card
+                    || c.active()
+                    || (self.adapters.show_down && self.adapters.missing.as_ref() != Some(&c.guid)))
+                .then_some(i)
+            })
+            .collect()
     }
 
     pub(super) fn reset_range(&mut self) {
@@ -871,6 +1000,7 @@ impl App {
             .get(self.card)
             .cloned()
             .context("Wybierz kartę sieciową.")?;
+        ensure!(card.active(), "Wybrana karta jest rozłączona.");
         let mut plan = ScanPlan::from_adapter(&card);
         plan.ranges = self.ranges().map_err(anyhow::Error::msg)?;
         plan.profile = self.profile;
@@ -965,8 +1095,11 @@ impl App {
     }
     pub(super) fn can_scan(&self) -> std::result::Result<(), String> {
         self.scan_project()?;
-        if self.cards.is_empty() {
-            return Err("Brak karty sieciowej.".into());
+        let Some(card) = self.cards.get(self.card) else {
+            return Err("Brak połączonej karty sieciowej.".into());
+        };
+        if !card.active() {
+            return Err("Wybrana karta jest rozłączona.".into());
         }
         if self.profile == Profile::PassiveOnly {
             return Err("Wybierz profil. Poprzedni tryb nie jest już obsługiwany.".into());
@@ -981,6 +1114,10 @@ impl App {
         );
         ensure!(!self.busy(), "Skan już trwa.");
         self.scan_project().map_err(anyhow::Error::msg)?;
+        ensure!(
+            self.cards.get(self.card).is_some_and(Adapter::active),
+            "Wybierz połączoną kartę sieciową."
+        );
         if self.consent_needed() {
             self.segment.consent_dialog = true;
             return Ok(());
@@ -1532,12 +1669,11 @@ impl App {
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.set_width(ui.available_width());
-                ui.spacing_mut().item_spacing = vec2(8., 6.);
+                ui.spacing_mut().item_spacing = vec2(8., 4.);
                 self.profile_section(ui);
                 for section in [Self::additional_settings, Self::controller_options] {
-                    ui.add_space(6.);
+                    ui.add_space(3.);
                     ui.separator();
-                    ui.add_space(4.);
                     section(self, ui);
                 }
                 Self::follow_scan_focus(ui);
@@ -1588,7 +1724,7 @@ impl App {
                         self.action(|s| s.create(None));
                     }
                 } else {
-                    ui.label(Text::new(summary).size(13.).color(p.muted));
+                    ui.label(Text::new(summary).size(theme::UI_TEXT).color(p.muted));
                     if self.live.is_none()
                         && self.last.is_some()
                         && self.open_visit().is_some()
@@ -1623,7 +1759,7 @@ impl App {
                     }
                     ui.label(
                         Text::new(if self.live.is_some() { "Esc" } else { "F5" })
-                            .size(12.)
+                            .size(theme::UI_TEXT)
                             .color(p.muted),
                     );
                 });
@@ -1640,8 +1776,15 @@ impl App {
         theme::card(&p).show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(Text::new(format!("Wykryte hosty: {}", live.found.len())).font(bold(14.)));
-                ui.label(Text::new(live.phase2_line()).size(12.5).color(p.muted));
+                ui.label(
+                    Text::new(format!("Wykryte hosty: {}", live.found.len()))
+                        .font(bold(theme::UI_TEXT)),
+                );
+                ui.label(
+                    Text::new(live.phase2_line())
+                        .size(theme::UI_TEXT)
+                        .color(p.muted),
+                );
             });
             ui.add_space(4.);
             egui::ScrollArea::vertical()
@@ -1681,7 +1824,7 @@ impl App {
         use crate::scan::probes::snmpv3::{AuthProto, PrivProto};
         let p = self.p;
         ui.horizontal(|ui| {
-            ui.label(Text::new("Community").size(13.).color(p.muted));
+            ui.label(Text::new("Community").size(theme::UI_TEXT).color(p.muted));
             ui.add(
                 egui::TextEdit::singleline(&mut self.community)
                     .min_size(vec2(0., theme::FIELD_H))
@@ -1706,7 +1849,7 @@ impl App {
         let width = (inner - 150.).max(100.);
         let field = |ui: &mut Ui, label: &str, text: &mut String, secret: bool| {
             ui.horizontal(|ui| {
-                ui.label(Text::new(label).size(13.).color(p.muted));
+                ui.label(Text::new(label).size(theme::UI_TEXT).color(p.muted));
                 ui.add(
                     egui::TextEdit::singleline(text)
                         .min_size(vec2(0., theme::FIELD_H))
@@ -1719,7 +1862,11 @@ impl App {
         };
         field(ui, "Użytkownik", &mut pr.v3_user, false);
         ui.horizontal(|ui| {
-            ui.label(Text::new("Uwierzytelnianie").size(13.).color(p.muted));
+            ui.label(
+                Text::new("Uwierzytelnianie")
+                    .size(theme::UI_TEXT)
+                    .color(p.muted),
+            );
             egui::ComboBox::from_id_salt("snmp-auth")
                 .selected_text(pr.v3_auth.label())
                 .show_ui(ui, |ui| {
@@ -1731,7 +1878,7 @@ impl App {
         if pr.v3_auth != AuthProto::None {
             field(ui, "Hasło", &mut pr.v3_auth_pass, true);
             ui.horizontal(|ui| {
-                ui.label(Text::new("Prywatność").size(13.).color(p.muted));
+                ui.label(Text::new("Prywatność").size(theme::UI_TEXT).color(p.muted));
                 egui::ComboBox::from_id_salt("snmp-priv")
                     .selected_text(pr.v3_priv.label())
                     .show_ui(ui, |ui| {
@@ -1746,19 +1893,20 @@ impl App {
         }
         ui.label(
             Text::new("Dane v3 zostają tylko w pamięci programu.")
-                .size(12.5)
+                .size(theme::UI_TEXT)
                 .color(p.muted),
         );
     }
 
     fn controller_options(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Zapytania do sterowników OT");
         let p = self.p;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             self.section_title(ui, chrome::Icon::Settings, "Zapytania do sterowników OT");
             let count = self.ot_count();
             ui.label(
                 Text::new(format!("{count}/{}", OT_PROBES.len()))
-                    .size(13.)
+                    .size(theme::UI_TEXT)
                     .color(if count > 0 { p.warn } else { p.muted }),
             );
         });
@@ -1772,7 +1920,7 @@ impl App {
         if let Some(r) = ui
             .memory(|m| m.focused())
             .and_then(|id| ui.ctx().read_response(id))
-            && r.gained_focus()
+            && ScrollArea::keyboard_focus(&r)
             && ui.min_rect().contains(r.rect.center())
         {
             r.scroll_to_me(None);
@@ -1811,38 +1959,48 @@ impl App {
             offsets[i + 1] = offsets[i] + minimum[i] + fractions[i] * spare;
         }
         offsets[4] = width;
-        let paint = |ui: &Ui, rect: egui::Rect, fields: [&str; 4], header: bool, online: bool| {
-            for (j, text) in fields.into_iter().enumerate() {
-                let cell = egui::Rect::from_min_max(
-                    rect.left_top() + vec2(offsets[j], 0.),
-                    egui::pos2(rect.left() + offsets[j + 1] - 10., rect.bottom()),
-                );
-                let color = if header || !online {
-                    p.muted
-                } else if j == 3 {
-                    p.good
-                } else {
-                    p.text
-                };
-                let font = if header {
-                    bold(12.)
-                } else if j == 2 {
-                    FontId::monospace(12.)
-                } else {
-                    FontId::proportional(13.)
-                };
-                let galley = ui
-                    .painter()
-                    .layout(text.to_owned(), font, color, f32::INFINITY);
-                let mut pos = cell.left_center() - vec2(0., galley.size().y * 0.5);
-                let painter = ui.painter().with_clip_rect(cell.intersect(ui.clip_rect()));
-                if j == 3 && !header {
-                    painter.circle_filled(cell.left_center() + vec2(4., 0.), 3., color);
-                    pos.x += 14.;
+        let paint =
+            |ui: &mut Ui, rect: egui::Rect, fields: [&str; 4], header: bool, online: bool| {
+                for (j, text) in fields.into_iter().enumerate() {
+                    let cell = egui::Rect::from_min_max(
+                        rect.left_top() + vec2(offsets[j], 0.),
+                        egui::pos2(rect.left() + offsets[j + 1] - 10., rect.bottom()),
+                    );
+                    let color = if header || !online {
+                        p.muted
+                    } else if j == 3 {
+                        p.good
+                    } else {
+                        p.text
+                    };
+                    let font = if header {
+                        bold(theme::UI_TEXT)
+                    } else if j == 2 {
+                        FontId::monospace(theme::UI_TEXT)
+                    } else {
+                        FontId::proportional(theme::UI_TEXT)
+                    };
+                    let mut area = cell;
+                    if j == 3 && !header {
+                        ui.painter()
+                            .circle_filled(cell.left_center() + vec2(4., 0.), 3., color);
+                        area.min.x += 14.;
+                    }
+                    if header {
+                        ui.painter()
+                            .with_clip_rect(cell.intersect(ui.clip_rect()))
+                            .text(
+                                cell.left_center(),
+                                egui::Align2::LEFT_CENTER,
+                                text,
+                                font,
+                                color,
+                            );
+                    } else {
+                        theme::data_cell(ui, area, text, font, color);
+                    }
                 }
-                painter.galley(pos, galley, color);
-            }
-        };
+            };
         let (head, _) = ui.allocate_exact_size(vec2(width, 28.), egui::Sense::hover());
         ui.painter().rect_filled(head, 6., p.raised);
         paint(
@@ -1853,27 +2011,49 @@ impl App {
             false,
         );
         let mut pick = None;
+        let visible = self.visible_cards();
+        let position = visible.iter().position(|&i| i == self.card);
         let key = ui.scope_id().with("last-adapter");
         let reveal = ui.data_mut(|d| {
             let previous = d.get_temp::<usize>(key);
-            d.insert_temp(key, self.card);
-            previous != Some(self.card)
+            d.insert_temp(key, position.unwrap_or(usize::MAX));
+            previous != position
         });
         let mut list = egui::ScrollArea::vertical()
             .id_salt("network-adapters")
+            .animated(false)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible);
-        if reveal {
-            list = list.vertical_scroll_offset(self.card.saturating_sub(VISIBLE - 1) as f32 * ROW);
+        if reveal && let Some(position) = position {
+            let previous = egui::scroll_area::State::load(
+                ui.ctx(),
+                ui.make_persistent_id(egui::IdSalt::new("network-adapters")),
+            )
+            .map_or(0., |s| s.clamped_offset().y);
+            list = list.vertical_scroll_offset(ScrollArea::reveal(
+                previous,
+                position,
+                ROW,
+                VISIBLE as f32 * ROW,
+                visible.len(),
+            ));
         }
         list.max_height(VISIBLE as f32 * ROW)
             .min_scrolled_height(VISIBLE as f32 * ROW)
             .auto_shrink([false, false])
             .show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.;
-                for (i, c) in self.cards.iter().enumerate() {
+                for (slot, &i) in visible.iter().enumerate() {
+                    let c = &self.cards[i];
                     let selected = i == self.card;
-                    let (r, response) =
-                        ui.allocate_exact_size(vec2(width, ROW), egui::Sense::click());
+                    let (_, r) = ui.allocate_space(vec2(width, ROW));
+                    let response = ui.interact(
+                        egui::Rect::from_center_size(
+                            r.left_center() + vec2(17., 0.),
+                            vec2(28., 28.),
+                        ),
+                        ui.make_persistent_id(("adapter", &c.guid, &c.name)),
+                        egui::Sense::click(),
+                    );
                     let response = response.on_hover_cursor(egui::CursorIcon::PointingHand);
                     if selected || response.hovered() || response.has_focus() {
                         ui.painter().rect_filled(
@@ -1920,25 +2100,27 @@ impl App {
                         false,
                         c.active(),
                     );
-                    if response.gained_focus() {
+                    if ScrollArea::keyboard_focus(&response) {
                         response.scroll_to_me(None);
                     }
                     if response.clicked() {
                         pick = Some(i);
-                        ui.data_mut(|d| d.insert_temp(key, i));
+                        ui.data_mut(|d| d.insert_temp(key, slot));
                     }
-                    if !c.description.is_empty() {
-                        response.on_hover_text(&c.description);
-                    }
+                    response.on_hover_text(format!("Wybierz kartę {}", c.name));
                 }
-                for i in self.cards.len()..VISIBLE {
+                for i in visible.len()..VISIBLE {
                     let (r, _) = ui.allocate_exact_size(vec2(width, ROW), egui::Sense::hover());
-                    if self.cards.is_empty() && i == 0 {
+                    if visible.is_empty() && i == 0 {
                         ui.painter().text(
                             r.left_center() + vec2(12., 0.),
                             egui::Align2::LEFT_CENTER,
-                            "Brak kart sieciowych. Użyj przycisku „Odśwież karty”.",
-                            FontId::proportional(13.),
+                            if self.cards.is_empty() {
+                                "Brak kart sieciowych."
+                            } else {
+                                "Brak połączonych kart. Włącz „Pokaż rozłączone”."
+                            },
+                            FontId::proportional(theme::UI_TEXT),
                             p.muted,
                         );
                     } else {
@@ -1947,7 +2129,7 @@ impl App {
                                 r.left_center() + vec2(*x, 0.),
                                 egui::Align2::LEFT_CENTER,
                                 "—",
-                                FontId::proportional(13.),
+                                FontId::proportional(theme::UI_TEXT),
                                 p.muted.gamma_multiply(0.55),
                             );
                         }
@@ -1996,21 +2178,39 @@ impl App {
     }
 
     pub(super) fn connection_fields(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Połączenie");
         let p = self.p;
         let inner = ui.available_width();
         let locked = self.busy();
         ui.horizontal(|ui| {
             self.section_title(ui, chrome::Icon::Network, "Połączenie");
             ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                if chrome::refresh_button(
+                    ui,
+                    p,
+                    &mut self.adapters.feedback,
+                    [
+                        "Odśwież karty",
+                        "Odświeżono karty",
+                        "Nie udało się odświeżyć kart",
+                    ],
+                    !locked && !self.adapters.manual,
+                ) {
+                    self.request_cards(ui.ctx(), true);
+                }
+                theme::toggle(&p, ui, &mut self.adapters.show_down);
                 if ui
-                    .add_enabled(
-                        !locked,
-                        Button::new(Text::new("Odśwież karty").size(13.).color(p.muted))
-                            .frame(false),
+                    .add(
+                        egui::Label::new(
+                            Text::new("Pokaż rozłączone")
+                                .size(theme::UI_TEXT)
+                                .color(p.muted),
+                        )
+                        .sense(egui::Sense::click()),
                     )
                     .clicked()
                 {
-                    self.action(Self::load_cards);
+                    self.adapters.show_down = !self.adapters.show_down;
                 }
             });
         });
@@ -2052,11 +2252,11 @@ impl App {
                             ]) {
                                 col.spacing_mut().item_spacing.y = 2.;
                                 col.spacing_mut().interact_size.y = 16.;
-                                col.label(Text::new(title).size(12.).color(p.muted));
+                                col.label(Text::new(title).size(theme::UI_TEXT).color(p.muted));
                                 col.add(
                                     egui::Label::new(
                                         Text::new(if value.is_empty() { "—" } else { value })
-                                            .font(FontId::monospace(12.5)),
+                                            .font(FontId::monospace(theme::UI_TEXT)),
                                     )
                                     .truncate(),
                                 )
@@ -2067,7 +2267,7 @@ impl App {
                 if !c.active() {
                     ui.label(
                         Text::new("Karta jest rozłączona. Podłącz kabel albo wybierz inną kartę.")
-                            .size(12.5)
+                            .size(theme::UI_TEXT)
                             .color(p.warn),
                     );
                 } else if c.gateways.is_empty() {
@@ -2075,7 +2275,7 @@ impl App {
                         Text::new(
                             "Brak bramy: sieć izolowana albo brak DHCP. Sprawdź zakres ręcznie.",
                         )
-                        .size(12.5)
+                        .size(theme::UI_TEXT)
                         .color(p.warn),
                     );
                 }
@@ -2084,6 +2284,7 @@ impl App {
     }
 
     pub(super) fn range_section(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Zakres adresów");
         let p = self.p;
         let inner = ui.available_width();
         ui.horizontal(|ui| {
@@ -2095,8 +2296,8 @@ impl App {
                         &p,
                         ui,
                         &mut span,
-                        &[(false, "Według maski"), (true, "Według adresów od–do")],
-                        310_f32.min(inner - 155.),
+                        &[(false, "CIDR / lista"), (true, "Od – do")],
+                        220_f32.min(inner - 155.),
                     ) {
                         self.span = span;
                         if span
@@ -2113,13 +2314,13 @@ impl App {
                 ui.horizontal(|ui| {
                     let button = 96.;
                     let field = range_field;
-                    let free = inner - button - 10.;
+                    let free = inner - button - ui.spacing().item_spacing.x;
                     if self.span {
                         let label = |ui: &mut Ui, t: &str| {
-                            ui.label(Text::new(t).size(13.).color(p.muted));
+                            ui.label(Text::new(t).size(theme::UI_TEXT).color(p.muted));
                         };
                         // Dwa pola po 50% miejsca minus etykiety „od” i „do”.
-                        let half = ((free - 2. * 26. - 10.) / 2.).max(80.);
+                        let half = ((free - 2. * 20. - 3. * ui.spacing().item_spacing.x) / 2.).max(80.);
                         label(ui, "od");
                         ui.add(field(&mut self.range_from, half, "10.1.2.1"));
                         label(ui, "do");
@@ -2132,7 +2333,7 @@ impl App {
                         ));
                     }
                     if ui
-                        .add(ghost(&p, "Domyślny").min_size(vec2(button, theme::BUTTON_H)))
+                        .add(ghost(&p, "Z karty").min_size(vec2(button, theme::BUTTON_H)))
                         .on_hover_text("Podsieć wybranej karty")
                         .clicked()
                     {
@@ -2150,7 +2351,7 @@ impl App {
                         if let Some(w) = s.warning {
                             text.push_str(&format!("  ·  {w}"));
                         }
-                        ui.label(Text::new(text).size(12.5).color(p.muted));
+                        ui.label(Text::new(text).size(theme::UI_TEXT).color(p.muted));
                         if s.requested > 1024 {
                             ui.label(
                                 Text::new(format!(
@@ -2158,19 +2359,20 @@ impl App {
                                     s.requested,
                                     self.estimate_minutes(s.requested)
                                 ))
-                                .size(12.5)
+                                .size(theme::UI_TEXT)
                                 .color(p.warn),
                             );
                         }
                     }
                     Err(e) => {
-                        ui.label(Text::new(format!("{e:#}")).size(12.5).color(p.warn));
+                        ui.label(Text::new(format!("{e:#}")).size(theme::UI_TEXT).color(p.warn));
                     }
                 }
             });
     }
 
     fn profile_section(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Profil skanu");
         let p = self.p;
         let inner = ui.available_width();
         ui.horizontal(|ui| self.section_title(ui, chrome::Icon::Scan, "Profil skanu"));
@@ -2192,13 +2394,14 @@ impl App {
     }
 
     fn additional_settings(&mut self, ui: &mut Ui) {
+        self.reveal_search_result(ui, "Opcje dodatkowe");
         let p = self.p;
         let inner = ui.available_width();
         let active = self.profile != Profile::PassiveOnly;
         ui.horizontal(|ui| self.section_title(ui, chrome::Icon::Settings, "Opcje dodatkowe"));
         ui.add_enabled_ui(!self.busy(), |ui|{
                 ui.add_enabled_ui(active, |ui| {
-                    ui.spacing_mut().item_spacing.y = 6.;
+                    ui.spacing_mut().item_spacing.y = 4.;
                     theme::switch_row(
                         &p,
                         ui,
@@ -2237,7 +2440,7 @@ impl App {
                                         crate::scan::egress::TCP_TARGETS[1],
                                         crate::scan::egress::HOPS
                                     ))
-                                    .size(12.5)
+                                    .size(theme::UI_TEXT)
                                     .color(p.warn),
                                 );
                             });
@@ -2250,12 +2453,27 @@ impl App {
         let p = self.p;
         let custom = self.preset == Preset::Custom;
         if custom {
+            ui.horizontal_wrapped(|ui| {
+                for (label, profile) in [
+                    ("Limity i porty OT", Profile::OtSafe),
+                    ("Limity i porty IT", Profile::ItStandard),
+                ] {
+                    if ui
+                        .add(ghost(&p, label).min_size(vec2(110., theme::BUTTON_H)))
+                        .on_hover_text("Zastąp limity i porty TCP wartościami z profilu")
+                        .clicked()
+                    {
+                        self.custom = profile.limits().bounded();
+                        self.ports = port_list(profile);
+                    }
+                }
+            });
             ui.columns(3, |cols| {
-                for (col, label) in
-                    cols.iter_mut()
-                        .zip(["Pakiety/s", "Hosty naraz", "Połączenia na host"])
+                for (col, label) in cols
+                    .iter_mut()
+                    .zip(["Pakiety/s", "Hosty naraz", "Poł./host"])
                 {
-                    col.add(egui::Label::new(Text::new(label).size(12.)).truncate())
+                    col.add(egui::Label::new(Text::new(label).size(theme::UI_TEXT)).truncate())
                         .on_hover_text(label);
                 }
                 let l = &mut self.custom;
@@ -2273,25 +2491,15 @@ impl App {
                     "Powyżej tempa OT. Używaj tylko w sieciach bez sterowników.",
                 );
             }
-            ui.horizontal(|ui| {
-                for (label, profile) in [
-                    ("Wczytaj OT", Profile::OtSafe),
-                    ("Wczytaj IT", Profile::ItStandard),
-                ] {
-                    if ui
-                        .add(ghost(&p, label).min_size(vec2(110., theme::BUTTON_H)))
-                        .clicked()
-                    {
-                        self.custom = profile.limits().bounded();
-                        self.ports = port_list(profile);
-                    }
-                }
-            });
         }
-        ui.label(Text::new("Porty TCP").font(bold(13.)).color(p.muted));
+        ui.label(
+            Text::new("Porty TCP")
+                .font(bold(theme::UI_TEXT))
+                .color(p.muted),
+        );
         let mut preset = port_list(self.profile);
         let text = if custom { &mut self.ports } else { &mut preset };
-        let font = FontId::monospace(12.);
+        let font = FontId::monospace(theme::UI_TEXT);
         let line = ui
             .painter()
             .layout_no_wrap("0".into(), font.clone(), p.text)
@@ -2299,7 +2507,7 @@ impl App {
             .y;
         ScrollArea::vertical()
             .id_salt("tcp-list")
-            .max_height(line * 8. + 8.)
+            .max_height(line * 5. + 8.)
             .auto_shrink([false, true])
             .show(ui, |ui| {
                 let response = ui.add_enabled(
@@ -2338,7 +2546,7 @@ impl App {
             "{ports} portów · {} pakietów/s · {} hostów naraz · {} poł./host · szac. czas: ~{minutes} min",
             l.per_second, l.hosts, l.per_host
         );
-        ui.add(egui::Label::new(Text::new(&label).size(12.5).color(p.muted)).wrap())
+        ui.add(egui::Label::new(Text::new(&label).size(theme::UI_TEXT).color(p.muted)).wrap())
             .on_hover_text(label);
     }
 
@@ -2349,7 +2557,7 @@ impl App {
                         ui.add(
                             egui::Label::new(
                                 Text::new("Tylko odczyt. Włączaj w uzgodnieniu z właścicielem instalacji.")
-                                    .size(12.)
+                                    .size(theme::UI_TEXT)
                                     .color(p.warn),
                             )
                             .wrap(),
@@ -2357,7 +2565,7 @@ impl App {
                         .on_hover_text("Każde zapytanie jest tylko do odczytu, ale starsze sterowniki mogą źle reagować na nietypowy ruch.");
                     });
                     ui.add_space(4.);
-                    ui.label(Text::new("Pola ograniczają zapytania do portów skanu. Dla UDP dostępne są tylko porty domyślne.").size(12.).color(p.muted));
+                    ui.label(Text::new("Pola ograniczają zapytania do portów skanu. Dla UDP dostępne są tylko porty domyślne.").size(theme::UI_TEXT).color(p.muted));
                     let columns = if inner >= 420. {2} else {1};
                     let mut ot = self.ot.clone();
                     let mut fields=OT_PROBES.iter().zip(ot_flags(&mut ot)).enumerate();
@@ -2377,7 +2585,7 @@ impl App {
                         ui.add_space(4.);
                         if ui
                             .add(
-                                Button::new(Text::new("Wyłącz wszystkie").size(12.5).color(p.muted))
+                                Button::new(Text::new("Wyłącz wszystkie").size(theme::UI_TEXT).color(p.muted))
                                     .frame(false),
                             )
                             .clicked()
@@ -2422,6 +2630,42 @@ pub(super) fn profile_label(p: Profile) -> &'static str {
 mod tests {
     use super::*;
     use crate::scan::{Fixture, replay};
+    #[test]
+    fn visible_interfaces_follow_connection_and_preserve_selection() {
+        let card = |name: &str, status| Adapter {
+            guid: name.into(),
+            name: name.into(),
+            status,
+            ..Default::default()
+        };
+        let mut a = App::default();
+        a.update_cards(vec![card("A", 2), card("B", 2)], false);
+        assert!(a.visible_cards().is_empty());
+        a.adapters.show_down = true;
+        assert_eq!(a.visible_cards(), vec![0, 1]);
+        a.adapters.show_down = false;
+        a.update_cards(vec![card("A", 2), card("B", 1)], false);
+        assert_eq!(a.visible_cards(), vec![1]);
+        assert_eq!(a.card, 1);
+        a.range = "ręczny".into();
+        a.update_cards(vec![card("A", 1), card("B", 2), card("C", 2)], false);
+        assert_eq!(a.visible_cards(), vec![0, 1]);
+        assert_eq!(a.cards[a.card].guid, "B");
+        assert!(!a.cards[a.card].active());
+        a.update_cards(vec![card("A", 1)], false);
+        assert_eq!(a.cards[a.card].status, 6);
+        assert_eq!(a.cards[a.card].guid, "B");
+        let mut b = App::default();
+        b.restore_prefs(&a.prefs_json());
+        b.update_cards(vec![card("A", 1)], false);
+        assert_eq!(b.cards[b.card].guid, "B");
+        b.update_cards(vec![card("B", 1), card("A", 2)], false);
+        assert_eq!(b.visible_cards(), vec![b.card]);
+        assert_eq!(b.cards[b.card].guid, "B");
+        assert!(b.cards[b.card].active());
+        assert_eq!(b.range, "ręczny");
+    }
+
     #[test]
     fn ot_lists_and_settings_are_restrictive() -> Result<()> {
         assert!(parse_ot_ports("")?.is_empty());

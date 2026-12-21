@@ -158,7 +158,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.label(
                 Text::new(format!("Krok {} z 3", self.wizard.step + 1))
-                    .font(bold(13.))
+                    .font(bold(theme::UI_TEXT))
                     .color(p.muted),
             );
         });
@@ -244,7 +244,7 @@ impl App {
                 ))
                 .show(ui, |ui| {
                     ui.set_width(ui.available_width());
-                    ui.label(Text::new(&t.name).font(bold(14.)));
+                    ui.label(Text::new(&t.name).font(bold(theme::UI_TEXT)));
                     if !t.description.is_empty() {
                         ui.colored_label(p.muted, &t.description);
                     }

@@ -45,12 +45,29 @@ impl App {
         }
         let p = self.p;
         let mut close = false;
-        egui::Window::new(Text::new(crate::i18n::tr("Witaj w Nexora Scan")).font(bold(17.)))
-            .collapsible(false)
-            .resizable(false)
-            .default_width(480.)
-            .anchor(egui::Align2::CENTER_CENTER, vec2(0., 0.))
-            .show(ctx, |ui| {
+        let dismiss = dialog::show(
+            ctx,
+            p,
+            egui::Id::unique("welcome"),
+            chrome::Icon::Project,
+            crate::i18n::tr("Witaj w Nexora Scan"),
+            472.,
+            |ui| {
+                ui.horizontal(|ui| {
+                    let width = (ui.available_width() - 20.) / 3.;
+                    for n in 0..PAGES.len() {
+                        let (r, _) = ui.allocate_exact_size(vec2(width, 4.), egui::Sense::hover());
+                        ui.painter().rect_filled(
+                            r,
+                            2.,
+                            if n <= self.intro.page {
+                                p.accent2
+                            } else {
+                                p.border
+                            },
+                        );
+                    }
+                });
                 let (title, text) = PAGES[self.intro.page.min(PAGES.len() - 1)];
                 ui.label(
                     Text::new(format!("{} z {}", self.intro.page + 1, PAGES.len())).color(p.muted),
@@ -58,29 +75,33 @@ impl App {
                 ui.add_space(4.);
                 ui.label(Text::new(title).font(bold(16.)));
                 ui.add_space(4.);
-                ui.label(text);
+                dialog::note(ui, p, text);
                 ui.add_space(10.);
+                ui.separator();
                 ui.horizontal(|ui| {
                     let last = self.intro.page + 1 >= PAGES.len();
-                    if self.intro.page > 0 && ui.add(ghost(&p, "Wstecz")).clicked() {
-                        self.intro.page -= 1;
-                    }
-                    if last {
-                        if ui.add(primary(&p, "Zaczynamy")).clicked() {
-                            close = true;
-                        }
-                    } else if ui.add(primary(&p, "Dalej")).clicked() {
-                        self.intro.page += 1;
-                    }
                     if !last && ui.add(ghost(&p, "Pomiń")).clicked() {
                         close = true;
                     }
+                    ui.with_layout(Flow::right_to_left(Align::Center), |ui| {
+                        if ui
+                            .add(primary(&p, if last { "Zaczynamy" } else { "Dalej" }))
+                            .clicked()
+                        {
+                            if last {
+                                close = true;
+                            } else {
+                                self.intro.page += 1;
+                            }
+                        }
+                        if self.intro.page > 0 && ui.add(ghost(&p, "Wstecz")).clicked() {
+                            self.intro.page -= 1;
+                        }
+                    });
                 });
-            });
-        if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
-            close = true;
-        }
-        if close {
+            },
+        );
+        if close || dismiss {
             self.intro.close();
         }
     }
